@@ -25,7 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.Surface
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.ViewModelProvider
 import dev.yorkie.example.chat.data.roomPrefix
 import dev.yorkie.example.chat.ui.ChatScreen
 import dev.yorkie.example.chat.ui.ChatViewModel
@@ -48,19 +48,29 @@ class MainActivity : ComponentActivity() {
         }
 
         val clientHolder = (application as MainApplication).clientHolder
+        viewModel = ViewModelProvider(
+            this,
+            ChatViewModel.provideFactory(prefix, clientHolder),
+        )[ChatViewModel::class.java]
+        val screenModel = viewModel
         setContent {
             ChatTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize().statusBarsPadding(),
                     color = MaterialTheme.colors.background,
                 ) {
-                    val viewModel: ChatViewModel = viewModel(
-                        factory = ChatViewModel.provideFactory(prefix, clientHolder),
-                    )
-                    ChatScreen(viewModel)
+                    ChatScreen(screenModel)
                 }
             }
         }
+    }
+
+    private lateinit var viewModel: ChatViewModel
+
+    override fun onStart() {
+        super.onStart()
+        // Back from a second chat screen that had taken over: connect again (see the method).
+        viewModel.reclaimIfHandedOver()
     }
 
     private companion object {

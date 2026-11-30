@@ -117,12 +117,12 @@ class ChatViewModel(
     private var typing = false
     private var offlineFlag = false
     private var cleared = false
-    private val workspaceGate = AttachGate()
+    private var workspaceGate = AttachGate()
 
     /** The name and color last read from our own presence, or published and not read back yet. */
     private var identity = initialUser.name to initialUser.color
     private var lastPut: Pair<String, String>? = null
-    private val channelGate = AttachGate()
+    private var channelGate = AttachGate()
 
     private suspend fun connect() {
         try {
@@ -721,9 +721,49 @@ class ChatViewModel(
         }
     }
 
-    override fun handOver() = releaseAll()
+    override fun handOver() {
+        handedOver = true
+        releaseAll()
+    }
+
+    /** Set by [handOver]; cleared once this screen has taken its documents back. */
+    private var handedOver = false
+
+    /** Set by [onCleared]: this ViewModel is gone for good and is never taken back. */
+    private var destroyed = false
+
+    /**
+     * Called when the screen starts. A screen that another one took over from (a second chat
+     * activity was started on top of this one) is stopped but not cleared, so Back can resume it
+     * with this ViewModel: it then takes the client's documents back, waits for the other screen's
+     * releases, and connects again from scratch. Does nothing for a screen that was never handed
+     * over, which includes a rotation (the ViewModel survives it untouched).
+     */
+    fun reclaimIfHandedOver() {
+        if (!handedOver || destroyed) return
+        handedOver = false
+        clientHolder.takeOver(this)
+        viewModelScope.launch {
+            // Everything stays inert (`cleared`) until the attaches and releases of the screen
+            // that had taken over, and this one's own earlier ones, are over.
+            awaitReleases()
+            released = false
+            cleared = false
+            workspace = Document(prefix)
+            channelDoc = null
+            workspaceGate = AttachGate()
+            channelGate = AttachGate()
+            typing = false
+            offlineFlag = false
+            identity = initialUser.name to initialUser.color
+            lastPut = null
+            _state.value = ChatUiState(me = initialUser, openId = initialUser.channelId)
+            connect()
+        }
+    }
 
     override fun onCleared() {
+        destroyed = true
         releaseAll()
         clientHolder.relinquish(this)
         super.onCleared()

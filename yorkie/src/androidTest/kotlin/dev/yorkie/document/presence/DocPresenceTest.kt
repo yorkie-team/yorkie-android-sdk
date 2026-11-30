@@ -1113,5 +1113,45 @@ class DocPresenceTest {
         }
     }
 
+    @Test
+    fun test_own_presence_survives_reattaching_a_key_on_the_same_client() {
+        // A new Document of a key this client attached before reuses the client's actor, so the
+        // attach response carries the earlier session's Clear (minted by its detach). The own
+        // presence must still be in place, and it must reach another client.
+        runBlocking {
+            val key = UUID.randomUUID().toString().toDocKey()
+            val c1 = createClient()
+            val c2 = createClient()
+            c1.activateAsync().await()
+            c2.activateAsync().await()
+
+            val first = Document(key)
+            c1.attachDocument(first, initialPresence = mapOf("name" to "one")).await()
+            c1.detachDocument(first).await()
+
+            val second = Document(key)
+            c1.attachDocument(second, initialPresence = mapOf("name" to "two")).await()
+            assertEquals(mapOf("name" to "two"), second.myPresence)
+            assertEquals(
+                mapOf("name" to "two"),
+                second.presences.first { it.containsKey(c1.requireActorId()) }[c1.requireActorId()],
+            )
+
+            val observer = Document(key)
+            c2.attachDocument(observer).await()
+            withTimeout(GENERAL_TIMEOUT) {
+                observer.presences.first { it[c1.requireActorId()] == mapOf("name" to "two") }
+            }
+
+            c1.detachDocument(second).await()
+            c2.detachDocument(observer).await()
+            c1.deactivateAsync().await()
+            c2.deactivateAsync().await()
+            first.close()
+            second.close()
+            observer.close()
+        }
+    }
+
     private data class Cursor(val x: Int, val y: Int)
 }

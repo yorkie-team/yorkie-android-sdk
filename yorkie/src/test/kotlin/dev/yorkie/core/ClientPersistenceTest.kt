@@ -1352,6 +1352,64 @@ class ClientPersistenceTest {
     }
 
     @Test
+    fun `a restored attach appends no presence change for its initial presence`() = runTest {
+        // The seed skips a restored document, and so does the own-presence repair: either
+        // would append a local change to the replayed log (U9 with an initial presence).
+        val store = MemoryDocStore()
+        val docKey = "restored-no-presence-doc"
+        val (snapshot, changes) = snapshotAndLog(docKey, editCount = 3)
+        store.saveSnapshot(storeKeyFor(docKey), snapshot)
+        changes.forEach { store.appendChange(storeKeyFor(docKey), it) }
+
+        val client = newClient(MockYorkieService(), docStore = store)
+        client.activateAsync().await()
+        val document = Document(docKey)
+
+        val result = client.attachDocument(
+            document,
+            initialPresence = mapOf("name" to "x"),
+            syncMode = Client.SyncMode.Manual,
+        ).await()
+
+        assertTrue(result.isSuccess)
+        assertEquals(listOf(1u, 2u, 3u), document.pendingChanges().map { it.id.clientSeq })
+        assertEquals(emptyMap(), document.myPresence)
+
+        client.detachDocument(document).await()
+        client.deactivateAsync().await()
+        client.close()
+    }
+
+    @Test
+    fun `a purged restored attach is a fresh document and gets its initial presence`() = runTest {
+        val store = MemoryDocStore()
+        val docKey = "purge-presence-doc"
+        store.saveSnapshot(
+            storeKeyFor(docKey),
+            buildEnvelope(docKey, docId = "persisted-doc-id"),
+        )
+        val service = MockYorkieService().apply {
+            attachDocumentIdOverride[docKey] = "server-assigned-different-id"
+        }
+        val client = newClient(service, docStore = store)
+        client.activateAsync().await()
+        val document = Document(docKey)
+
+        val result = client.attachDocument(
+            document,
+            initialPresence = mapOf("name" to "x"),
+            syncMode = Client.SyncMode.Manual,
+        ).await()
+
+        assertTrue(result.isSuccess)
+        assertEquals(mapOf("name" to "x"), document.myPresence)
+
+        client.detachDocument(document).await()
+        client.deactivateAsync().await()
+        client.close()
+    }
+
+    @Test
     fun `U10 restore replays an acked prefix but queues only the unacked tail`() = runTest {
         val store = MemoryDocStore()
         val docKey = "acked-prefix-doc"

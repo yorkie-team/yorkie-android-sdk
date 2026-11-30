@@ -2770,6 +2770,8 @@ public class Client(
                                     document.setDisableGC(disableGC)
                                     document.setDisablePresence(response.disablePresence)
                                     document.applyChangePack(pack)
+                                    // Reset above: a fresh document that was never seeded.
+                                    restoreOwnPresence(document, initialPresence)
                                     document.setDocId(response.documentId)
                                     return response
                                 }
@@ -2779,6 +2781,12 @@ public class Client(
                             document.setDisableGC(disableGC)
                             document.setDisablePresence(response.disablePresence)
                             document.applyChangePack(pack)
+                            // A restored document keeps whatever presence it was saved with and
+                            // is not seeded (see (3)), so it is not repaired either: the repair
+                            // would append a local change to the replayed log.
+                            if (!restored) {
+                                restoreOwnPresence(document, initialPresence)
+                            }
                             document.setDocId(response.documentId)
                             return response
                         }
@@ -3035,6 +3043,42 @@ public class Client(
             keepalive = keepalive,
             skipPresenceClear = false,
         )
+    }
+
+    /**
+     * Puts [initialPresence] again when the attach response left the document without its own
+     * presence. A new document of a key this client attached before reuses the client's actor, so
+     * the response carries that actor's earlier changes, among them the presence Clear its
+     * detach minted. Applied after the presence seed, that Clear removes it, and the seed was
+     * already acknowledged, so nothing would put it back: `myPresence` stays empty for the
+     * whole session although the server holds the presence (yorkie-js-sdk 0.7.29 behaves the
+     * same, its `getMyPresence()` is `{}` then). The put is pushed by the next sync. Not done for a
+     * document restored from the store (it was not seeded either), unless it was purged and
+     * re-anchored.
+     */
+    private suspend fun restoreOwnPresence(document: Document, initialPresence: P) {
+        // `isPresenceDisabled` is the server's answer, already applied to the document.
+        if (document.isPresenceDisabled() ||
+            document.allPresences.value[document.changeID.actor] != null
+        ) {
+            return
+        }
+        // Best effort: the server has already registered this attach, so a failed repair must not
+        // turn it into a failure; the outcome is then the old one, no own presence. The update
+        // reports an updater failure as a failed result, and throws a YorkieException (for example
+        // ErrDocumentRemoved) when the document refuses it; both are logged and tolerated.
+        try {
+            val result = document.updateAsync(skipHistory = true) { _, presence ->
+                presence.put(initialPresence)
+            }.await()
+            result.exceptionOrNull()?.let {
+                logError("AD", "could not restore the own presence of ${document.getKey()}", it)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: YorkieException) {
+            logError("AD", "could not restore the own presence of ${document.getKey()}", e)
+        }
     }
 
     /**

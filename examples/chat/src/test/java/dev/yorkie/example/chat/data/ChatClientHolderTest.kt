@@ -97,6 +97,21 @@ class ChatClientHolderTest {
         assertEquals(listOf("first", "second"), order)
     }
 
+    @Test
+    fun test_a_key_with_no_retained_document_is_free() = runBlocking {
+        assertTrue(holder.settle("free") { error("nothing to detach") })
+    }
+
+    @Test
+    fun test_a_retained_document_stays_until_its_detach_works() = runBlocking {
+        // An unactivated client: the document counts as no longer attached, so settle only closes.
+        val doc = dev.yorkie.document.Document("retained-key")
+        holder.retain(doc)
+        assertTrue(holder.isRetained("retained-key"))
+        assertTrue(holder.settle("retained-key") { error("not attached: no detach") })
+        assertFalse(holder.isRetained("retained-key"))
+    }
+
     /** A screen that records what it is told, like the view model. */
     private class FakeOwner(val name: String, val log: MutableList<String>) :
         ChatClientHolder.Owner {

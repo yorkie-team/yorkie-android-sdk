@@ -17,6 +17,8 @@
 package dev.yorkie.example.chat.data
 
 import dev.yorkie.core.Client
+import dev.yorkie.core.ResourceStatus
+import dev.yorkie.document.Document
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -87,6 +89,41 @@ class ChatClientHolder(val client: Client) {
             previous?.join()
             block()
         }
+    }
+
+    private val retained = mutableMapOf<String, Document>()
+
+    /**
+     * Keeps [doc], whose detach failed and which is therefore still registered with the client,
+     * until a later detach succeeds. It must not be closed meanwhile, and its key cannot be
+     * attached again: [settle] retries the detach before the next attach of that key.
+     */
+    @Synchronized
+    fun retain(doc: Document) {
+        retained[doc.getKey()] = doc
+    }
+
+    /** Whether a document of [key] is retained after a failed detach. */
+    @Synchronized
+    fun isRetained(key: String): Boolean = key in retained
+
+    /**
+     * Makes [key] free to attach: retries the detach of its retained document with [detach], which
+     * returns true when the document is detached and closed. Returns false when the document is
+     * still attached, so the caller must not attach the key; it stays retained for the next try.
+     * A retained document that is no longer attached (the client was deactivated meanwhile) is
+     * only closed. Call it after [awaitReleased], so that the release that retained it is over.
+     */
+    suspend fun settle(key: String, detach: suspend (Document) -> Boolean): Boolean {
+        val doc = synchronized(this) { retained[key] } ?: return true
+        if (!client.isActive || doc.getStatus() != ResourceStatus.Attached) {
+            synchronized(this) { retained.remove(key) }
+            doc.close()
+            return true
+        }
+        if (!detach(doc)) return false
+        synchronized(this) { retained.remove(key) }
+        return true
     }
 
     private val attaches = mutableSetOf<CompletableJob>()

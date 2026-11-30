@@ -139,6 +139,8 @@ class ChatViewModel(
             // A screen that was left a moment ago may still be detaching these keys.
             awaitReleases()
             if (cleared) return
+            // A detach of this key that failed earlier is retried; the key is not free until it works.
+            check(clientHolder.settle(prefix, ::detach)) { "the workspace is still attached" }
             var failure: Exception? = null
             // The attach cannot be cancelled, and when the screen is cleared meanwhile this
             // coroutine is cancelled too, so what follows the attach runs inside the same block:
@@ -383,6 +385,9 @@ class ChatViewModel(
             if (cleared) return
             val key = channelKey(prefix, channelId)
             val reused = kept.remove(key)
+            if (reused == null) {
+                check(clientHolder.settle(key, ::detach)) { "the channel is still attached" }
+            }
             val opening = reused ?: Document(key)
             doc = opening
             // Collect before the attach so no event is missed.
@@ -411,9 +416,14 @@ class ChatViewModel(
             Timber.w("Could not open channel %s: %s", channelId, e::class.java.simpleName)
             channelJob?.cancel()
             channelJob = null
-            // The new document never attached: close it. The old one is already detached, so
-            // the failed switch is recovered by choosing a channel again (`switchFailed`).
-            if (doc != null && doc.getStatus() != ResourceStatus.Attached) doc.close()
+            // The old document is already detached, so the failed switch is recovered by choosing
+            // a channel again (`switchFailed`). The new one either never attached (close it) or
+            // did, and failed afterwards (the SDK registers it before `initialRoot` runs, for
+            // example over the size limit): then it is detached, or retained until that works,
+            // never forgotten. A cleared screen's gate has released it already.
+            if (doc != null && !cleared) {
+                if (doc.getStatus() == ResourceStatus.Attached) release(doc) else doc.close()
+            }
             _state.update { it.copy(switching = false, switchFailed = true) }
         }
     }
@@ -509,13 +519,18 @@ class ChatViewModel(
 
     /**
      * Releases [doc] from outside the screen's lifetime: detaches it if it is attached, else only
-     * closes it (it never attached). Never called for a document whose attach is still running;
+     * closes it (it never attached). A detach that fails leaves the document with the holder. Never called for a document whose attach is still running;
      * that attach releases its own document (see [AttachGate]).
      */
     private fun release(doc: Document) {
         clientHolder.release {
             if (client.isActive && doc.getStatus() == ResourceStatus.Attached) {
-                detach(doc)
+                if (!detach(doc)) {
+                    // Still attached: pause it and keep it owned, so it is never closed and the
+                    // next attach of its key retries the detach (see `settle`).
+                    runCatching { client.changeSyncMode(doc, Client.SyncMode.Manual) }
+                    clientHolder.retain(doc)
+                }
             } else {
                 doc.close()
             }

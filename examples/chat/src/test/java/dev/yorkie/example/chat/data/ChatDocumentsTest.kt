@@ -114,6 +114,23 @@ class ChatDocumentsTest {
     }
 
     @Test
+    fun test_add_reply_and_add_message_report_whether_they_wrote() = runTest {
+        val doc = channelDoc()
+        val results = mutableListOf<Boolean>()
+        doc.updateAsync { root, _ ->
+            results += addReply(root, "m1", reply("r1"))
+            results += addReply(root, "trimmed", reply("r2"))
+            results += addMessage(root, message("m2"))
+        }.await().getOrThrow()
+        assertEquals(listOf(true, false, true), results)
+
+        val noList = Document("test-no-list").also(docs::add)
+        var added = true
+        noList.updateAsync { root, _ -> added = addMessage(root, message("m1")) }.await()
+        assertEquals(false, added)
+    }
+
+    @Test
     fun test_add_message_keeps_the_newest_messages_max_messages() = runTest {
         val doc = Document("test-trim").also(docs::add)
         doc.updateAsync { root, _ -> root.setNewArray("messages") }.await()

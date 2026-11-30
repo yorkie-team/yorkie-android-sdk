@@ -67,6 +67,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import timber.log.Timber
+import dev.yorkie.document.json.JsonObject as DocJsonObject
 
 enum class ConnectionStatus { Connecting, Connected, Offline, Error }
 
@@ -557,8 +558,29 @@ class ChatViewModel(
         if (offlineFlag) _state.update { it.copy(pendingIds = it.pendingIds + id) }
     }
 
-    /** Sends [text] to the open channel. Returns false when there is nothing to send. */
-    fun send(text: String): Boolean {
+    /**
+     * Applies [write] to [doc] locally and reports whether it changed the document. A write the
+     * document refused (a channel at its size limit) or that found nothing to write to (a reply
+     * whose parent was trimmed) is false. It does not wait for the server, so offline writes work.
+     */
+    private suspend fun writeLocal(doc: Document, write: (DocJsonObject) -> Boolean): Boolean {
+        var applied = false
+        return try {
+            val result = doc.updateAsync { root, _ -> applied = write(root) }.await()
+            result.isSuccess && applied
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w("Could not write locally: %s", e::class.java.simpleName)
+            false
+        }
+    }
+
+    /**
+     * Sends [text] to the open channel. Returns true only when the message was written locally;
+     * the caller keeps the draft otherwise. False too when there is nothing to send.
+     */
+    suspend fun send(text: String): Boolean {
         if (cleared) return false
         val doc = channelDoc ?: return false
         val clean = cleanText(text) ?: return false
@@ -569,21 +591,22 @@ class ChatViewModel(
             reactions = EMOJIS.associateWith { emptySet() },
             replies = emptyList(),
         )
+        if (!writeLocal(doc) { addMessage(it, message) }) return false
         onWrite(id)
         onComposerBlur()
-        doc.updateAsync { root, _ -> addMessage(root, message) }
         return true
     }
 
-    fun sendReply(messageId: String, text: String): Boolean {
+    /** Like [send], for a reply in the thread of [messageId]. */
+    suspend fun sendReply(messageId: String, text: String): Boolean {
         if (cleared) return false
         val doc = channelDoc ?: return false
         val clean = cleanText(text) ?: return false
         val me = _state.value.me
         val id = newId()
-        onWrite(id)
         val reply = Reply(id, me.userId, me.name, me.color, clean, isoTime(Date()))
-        doc.updateAsync { root, _ -> addReply(root, messageId, reply) }
+        if (!writeLocal(doc) { addReply(it, messageId, reply) }) return false
+        onWrite(id)
         return true
     }
 

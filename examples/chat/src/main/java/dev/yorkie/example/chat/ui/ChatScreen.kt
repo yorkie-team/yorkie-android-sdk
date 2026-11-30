@@ -59,6 +59,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -463,9 +464,20 @@ private fun Composer(
     enabled: Boolean,
     onDraftChanged: (String) -> Unit,
     onBlur: () -> Unit,
-    onSend: (String) -> Boolean,
+    onSend: suspend (String) -> Boolean,
 ) {
     var text by rememberSaveable { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    if (failed) {
+        Text(
+            "Couldn't send. Your message is still here.",
+            color = Danger,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+    }
     Row(
         Modifier.fillMaxWidth().padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -475,6 +487,7 @@ private fun Composer(
             value = text,
             onValueChange = {
                 text = it
+                failed = false
                 onDraftChanged(it)
             },
             enabled = enabled,
@@ -483,9 +496,25 @@ private fun Composer(
             modifier = Modifier.weight(1f).onFocusChanged { if (!it.isFocused) onBlur() },
         )
         Button(
-            enabled = enabled && text.isNotBlank(),
+            enabled = enabled && !sending && text.isNotBlank(),
             colors = ButtonDefaults.buttonColors(backgroundColor = Orange),
-            onClick = { if (onSend(text)) text = "" },
+            onClick = {
+                val submitted = text
+                sending = true
+                failed = false
+                scope.launch {
+                    try {
+                        // The draft stays until the local write succeeded.
+                        if (onSend(submitted)) {
+                            if (text == submitted) text = ""
+                        } else {
+                            failed = true
+                        }
+                    } finally {
+                        sending = false
+                    }
+                }
+            },
         ) { Text("Send", color = Color.White) }
     }
 }
@@ -497,7 +526,7 @@ private fun ThreadSheet(
     me: ChatPresence,
     pendingIds: Set<String>,
     onClose: () -> Unit,
-    onSendReply: (String) -> Boolean,
+    onSendReply: suspend (String) -> Boolean,
     onDraftChanged: (String) -> Unit,
     onBlur: () -> Unit,
 ) {

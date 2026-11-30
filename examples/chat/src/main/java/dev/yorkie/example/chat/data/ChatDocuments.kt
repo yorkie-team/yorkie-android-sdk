@@ -65,12 +65,14 @@ private fun JsonObject.messages(): JsonArray? = getOrNull("messages") as? JsonAr
 
 /**
  * Appends [m] to the channel root and drops the oldest past [MESSAGES_MAX]. Two clients trimming at
- * once can leave a few over the cap; the next send trims them.
+ * once can leave a few over the cap; the next send trims them. Returns false, writing nothing,
+ * when the channel has no message list.
  */
-fun addMessage(root: JsonObject, m: Message) {
-    val messages = root.messages() ?: return
+fun addMessage(root: JsonObject, m: Message): Boolean {
+    val messages = root.messages() ?: return false
     writeMessage(messages, m)
     while (messages.size > MESSAGES_MAX) messages.removeAt(0)
+    return true
 }
 
 /** The stored message with [messageId], or null when it is gone or malformed. */
@@ -81,15 +83,19 @@ private fun JsonArray.findMessage(messageId: String): JsonObject? = firstNotNull
 private fun JsonObject.stringOrNull(key: String): String? =
     (getOrNull(key) as? JsonPrimitive)?.value as? String
 
-/** Appends [r] to the thread of [messageId], if the message is still there. */
+/**
+ * Appends [r] to the thread of [messageId]. Returns false, writing nothing, when the message is
+ * gone (trimmed, or never there) or malformed.
+ */
 fun addReply(
     root: JsonObject,
     messageId: String,
     r: Reply,
-) {
+): Boolean {
     val replies = root.messages()?.findMessage(messageId)?.getOrNull("replies") as? JsonArray
-        ?: return
+        ?: return false
     writeReply(replies, r)
+    return true
 }
 
 /**

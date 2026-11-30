@@ -11,15 +11,22 @@ import dev.yorkie.core.MockYorkieService.Companion.TEST_KEY
 import dev.yorkie.core.MockYorkieService.Companion.TEST_STABLE_ACTOR_ID
 import dev.yorkie.document.Document
 import dev.yorkie.document.Document.Event.SyncStatusChanged
+import dev.yorkie.document.change.Change
+import dev.yorkie.document.change.ChangeID
 import dev.yorkie.document.change.ChangePack
 import dev.yorkie.document.change.CheckPoint
+import dev.yorkie.document.crdt.CrdtPrimitive
+import dev.yorkie.document.json.JsonCounter
 import dev.yorkie.document.json.JsonText
 import dev.yorkie.document.json.JsonTree
 import dev.yorkie.document.json.TreeBuilder.element
 import dev.yorkie.document.json.TreeBuilder.text
+import dev.yorkie.document.operation.IncreaseOperation
 import dev.yorkie.document.operation.SetOperation
 import dev.yorkie.document.presence.PresenceChange
 import dev.yorkie.document.time.ActorID
+import dev.yorkie.document.time.TimeTicket
+import dev.yorkie.document.time.VersionVector
 import dev.yorkie.document.time.VersionVector.Companion.INITIAL_VERSION_VECTOR
 import dev.yorkie.helper.RecordingLogger
 import dev.yorkie.helper.oneWayDeliver
@@ -312,6 +319,79 @@ class ClientPersistenceTest {
             client.deactivateAsync().await()
             client.close()
         }
+
+    /**
+     * A remote pack held on its second change leaves the first applied and the checkpoint
+     * forwarded past it. A later ack-only sync must not store that checkpoint over a base that
+     * lacks the applied change: after a relaunch the document would resume past a change its
+     * stored root never received.
+     */
+    @Test
+    fun `T4c an ack-only sync after a held pack keeps base and meta aligned`() = runTest {
+        val store = MemoryDocStore()
+        val service = MockYorkieService()
+        val client = newClient(service, docStore = store)
+        client.activateAsync().await()
+        val document = Document("held-pack-doc")
+        lateinit var counterCreatedAt: TimeTicket
+        document.updateAsync { root, _ ->
+            counterCreatedAt = root.setNewCounter("c", 0).target.createdAt
+        }.await()
+        client.attachDocument(document, syncMode = Client.SyncMode.Manual).await()
+        awaitCondition { store.load(storeKeyFor("held-pack-doc"))?.snapshot }
+        service.ackOnlyPushPullKeys += "held-pack-doc"
+        client.syncAsync(document).await()
+        val baseSeq = document.checkPoint.serverSeq
+
+        fun remote(seq: Long, target: TimeTicket): Change {
+            val lamport = 1000 + seq
+            return Change(
+                ChangeID(
+                    seq.toUInt(),
+                    lamport,
+                    actorB,
+                    VersionVector(mapOf(actorB to lamport)),
+                    baseSeq + seq,
+                ),
+                listOf(
+                    IncreaseOperation(
+                        value = CrdtPrimitive(1, TimeTicket(lamport, 0u, actorB)),
+                        parentCreatedAt = target,
+                        executedAt = TimeTicket(lamport, 1u, actorB),
+                    ),
+                ),
+            )
+        }
+        assertFailsWith<ChangeApplyError> {
+            document.applyChangePack(
+                ChangePack(
+                    "held-pack-doc",
+                    CheckPoint(baseSeq + 5, document.checkPoint.clientSeq),
+                    listOf(
+                        remote(1, counterCreatedAt),
+                        remote(2, TimeTicket(777, 0u, actorB)),
+                    ),
+                    null,
+                    false,
+                    VersionVector(),
+                ),
+            )
+        }
+        assertEquals(baseSeq + 1, document.checkPoint.serverSeq)
+
+        client.syncAsync(document).await()
+
+        val restored = awaitCondition {
+            val stored = store.load(storeKeyFor("held-pack-doc")) ?: return@awaitCondition null
+            reconstruct("held-pack-doc", stored)
+                .takeIf { it.checkPoint.serverSeq == baseSeq + 1 }
+        }
+        assertEquals(1, restored.getRoot().getAs<JsonCounter>("c").value)
+
+        client.detachDocument(document).await()
+        client.deactivateAsync().await()
+        client.close()
+    }
 
     @Test
     fun `T5 a presence-only local change appends a log entry`() = runTest {

@@ -917,8 +917,10 @@ public class Client(
      * the base, because the append log holds only LOCAL changes — writing meta alone
      * would advance the persisted `serverSeq` past a root the store never received. A poisoned
      * pure ack repairs the same way: the append's repair-on-next-edit path cannot cover a
-     * client with nothing left to edit. A healthy pure ack (including a dropped pack's ack)
-     * writes meta only, leaving the snapshot and the log untouched.
+     * client with nothing left to edit. A pure ack while the root holds remote changes the
+     * stored base lacks (a pack held partway: the checkpoint follows root change by change, see
+     * [Document.hasUnpersistedRemoteChanges]) repairs too. A healthy pure ack (including a
+     * dropped pack's ack) writes meta only, leaving the snapshot and the log untouched.
      *
      * The pure-ack branch cannot decide from what [append] leaves synchronously behind: [append]
      * chains its write via [enqueueWrite] and returns before the write lands (JS persists
@@ -966,7 +968,10 @@ public class Client(
             }
             val caughtUp = persistStates[key] ?: return@enqueueDecision
             val ackedPastLog = document.checkPoint.clientSeq > caughtUp.lastAppendedClientSeq
-            if (caughtUp.poisoned || ackedPastLog) {
+            // A pack held partway leaves the checkpoint past changes the stored base never
+            // received (the checkpoint follows root change by change).
+            val rootAheadOfBase = document.hasUnpersistedRemoteChanges()
+            if (caughtUp.poisoned || ackedPastLog || rootAheadOfBase) {
                 persistBaseOrPoison(key, document)
             } else {
                 saveMetaToStore(key, document.metaToBytes())

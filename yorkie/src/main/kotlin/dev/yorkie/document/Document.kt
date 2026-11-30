@@ -1918,6 +1918,9 @@ public class Document(
                     checkPoint = checkPoint.forward(
                         CheckPoint(change.id.serverSeq, checkPoint.clientSeq),
                     )
+                    // The store's base predates this change, and a pack held later never
+                    // reaches the sync-site persist: see [hasUnpersistedRemoteChanges].
+                    unpersistedRemoteChanges = true
                 }
                 changeID = if (disableGC) {
                     changeID.syncLamport(change.id)
@@ -2683,6 +2686,20 @@ public class Document(
      */
     internal data class PersistBase(val snapshot: ByteArray, val lastCarriedClientSeq: UInt)
 
+    // Set when a remote change lands on root, cleared when a base is read for the store
+    // ([persistBase]). Touched only under [dispatcher].
+    private var unpersistedRemoteChanges = false
+
+    /**
+     * True when a remote change has been applied to root since the last base was taken for
+     * the store. The checkpoint's serverSeq moves change by change, so after a pack held
+     * partway it covers changes the stored base lacks; the store must then be given a base,
+     * never meta alone, or a relaunch would resume past changes its root never received.
+     * Read by `Client.persistAfterSync`'s pure-ack branch.
+     */
+    internal suspend fun hasUnpersistedRemoteChanges(): Boolean =
+        withContext(dispatcher) { unpersistedRemoteChanges }
+
     /**
      * The atomic base read a store write needs: a [toBytes]-equal snapshot
      * paired with the highest [ChangeID.clientSeq] it already carries.
@@ -2697,6 +2714,7 @@ public class Document(
      */
     internal suspend fun persistBase(): PersistBase = withContext(dispatcher) {
         val snapshot = buildEnvelopeBytes()
+        unpersistedRemoteChanges = false
         val lastCarried =
             maxOf(localChanges.lastOrNull()?.id?.clientSeq ?: 0u, checkPoint.clientSeq)
         PersistBase(snapshot, lastCarried)

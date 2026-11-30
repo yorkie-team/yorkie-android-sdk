@@ -520,4 +520,11 @@ class ChatModelTest {
         val self = mine.copy(name = "Cleo", color = "green")
         assertEquals(self, clashInput(self, mine, attached = true))
     }
+
+    @Test
+    fun test_initial_channel_is_the_requested_one_when_listed_else_the_first() {
+        val listed = listOf(ChannelInfo("design", "Design"), ChannelInfo("general", "General"))
+        assertEquals("general", initialChannelId(listed, "general"))
+        assertEquals("design", initialChannelId(listOf(ChannelInfo("design", "Design")), "general"))
+    }
 }

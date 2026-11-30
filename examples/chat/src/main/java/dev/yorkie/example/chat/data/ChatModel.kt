@@ -408,3 +408,10 @@ fun readChannels(raw: JsonElement?): List<ChannelInfo> {
     }
     return out.ifEmpty { DEFAULT_CHANNELS }
 }
+
+/**
+ * The channel to open first: [requested] when the workspace lists it, else the first listed one
+ * (JS shows `channels[0]` when the open id is not in the list).
+ */
+fun initialChannelId(channels: List<ChannelInfo>, requested: String): String =
+    channels.find { it.id == requested }?.id ?: channels.first().id

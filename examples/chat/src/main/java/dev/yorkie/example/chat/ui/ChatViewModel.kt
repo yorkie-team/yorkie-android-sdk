@@ -38,6 +38,7 @@ import dev.yorkie.example.chat.data.channelInitialRoot
 import dev.yorkie.example.chat.data.channelKey
 import dev.yorkie.example.chat.data.clashInput
 import dev.yorkie.example.chat.data.cleanText
+import dev.yorkie.example.chat.data.initialChannelId
 import dev.yorkie.example.chat.data.isoTime
 import dev.yorkie.example.chat.data.makeUser
 import dev.yorkie.example.chat.data.newId
@@ -172,7 +173,11 @@ class ChatViewModel(
             // Clashes are not resolved while connecting; decide once now that we are ready, even
             // if no further presence event arrives (or the root could not be read above).
             onPresences()
-            openChannel(initialUser.channelId, announce = false)
+            // The channel list is loaded: open `general` when it is listed, else the first listed
+            // channel, so the header and the writes agree (JS shows `channels[0]` then too). The
+            // presence then says the same.
+            val first = initialChannelId(_state.value.channels, initialUser.channelId)
+            openChannel(first, announce = first != initialUser.channelId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -246,7 +251,15 @@ class ChatViewModel(
         val channels = readChannels(root["channels"])
         _state.update { it.copy(channels = channels) }
         onPresences()
-        // A stored list without the open channel moves everyone to the first one, as JS does.
+        reconcileOpenChannel()
+    }
+
+    /**
+     * A stored list without the open channel moves to the first one, as JS does. Skipped while a
+     * switch is under way, offline, or before a channel is ready, so it is also called when a
+     * switch or a reconnect ends: a list that arrived meanwhile has not been looked at yet.
+     */
+    private fun reconcileOpenChannel() {
         val s = _state.value
         if (s.channels.none { it.id == s.openId } && !s.offline && !s.switching && s.channelReady) {
             selectChannel(s.channels.first().id)
@@ -410,6 +423,7 @@ class ChatViewModel(
             channelDoc = opening
             refreshChannel(opening)
             _state.update { it.copy(channelReady = true, switching = false) }
+            reconcileOpenChannel()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -651,6 +665,7 @@ class ChatViewModel(
         viewModelScope.launch {
             if (!s.offline) goOffline(ch) else goOnline(ch)
             _state.update { it.copy(switching = false) }
+            reconcileOpenChannel()
         }
     }
 

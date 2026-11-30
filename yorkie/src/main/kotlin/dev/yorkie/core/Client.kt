@@ -910,8 +910,8 @@ public class Client(
 
     /**
      * The post-sync persist decision, run after [Document.applyChangePack]/
-     * [Document.acknowledgePushedChanges] under the document's mutex (JS `client.ts`'s sync-site
-     * persist). [movedRoot] is true only when the response's remote state (changes or a snapshot)
+     * [Document.acknowledgePushedChanges] (JS `client.ts`'s sync-site persist; the deferred
+     * decision itself does NOT hold the document's mutex). [movedRoot] is true only when the response's remote state (changes or a snapshot)
      * was actually applied to the root this sync -- a dropped push-only/sync-off pack never moves
      * it, even though it carried changes or a snapshot (#1401, `bed81143`). A moved root rewrites
      * the base, because the append log holds only LOCAL changes — writing meta alone
@@ -968,13 +968,19 @@ public class Client(
             }
             val caughtUp = persistStates[key] ?: return@enqueueDecision
             val ackedPastLog = document.checkPoint.clientSeq > caughtUp.lastAppendedClientSeq
+            if (caughtUp.poisoned || ackedPastLog) {
+                persistBaseOrPoison(key, document)
+                return@enqueueDecision
+            }
             // A pack held partway leaves the checkpoint past changes the stored base never
-            // received (the checkpoint follows root change by change).
-            val rootAheadOfBase = document.hasUnpersistedRemoteChanges()
-            if (caughtUp.poisoned || ackedPastLog || rootAheadOfBase) {
+            // received (the checkpoint follows root change by change). The flag read and the
+            // meta serialization are ONE document operation: a held pack applied between two
+            // separate reads could move the checkpoint ahead of the base unseen.
+            val meta = document.metaToBytesUnlessRootAheadOfBase()
+            if (meta == null) {
                 persistBaseOrPoison(key, document)
             } else {
-                saveMetaToStore(key, document.metaToBytes())
+                saveMetaToStore(key, meta)
             }
         }
     }

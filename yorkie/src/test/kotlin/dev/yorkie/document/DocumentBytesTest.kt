@@ -13,8 +13,12 @@ import dev.yorkie.document.change.Change
 import dev.yorkie.document.change.ChangeID
 import dev.yorkie.document.change.ChangePack
 import dev.yorkie.document.change.CheckPoint
+import dev.yorkie.document.crdt.CrdtPrimitive
 import dev.yorkie.document.json.JsonCounter
 import dev.yorkie.document.json.JsonPrimitive
+import dev.yorkie.document.operation.IncreaseOperation
+import dev.yorkie.document.time.TimeTicket
+import dev.yorkie.document.time.VersionVector
 import dev.yorkie.document.time.VersionVector.Companion.INITIAL_VERSION_VECTOR
 import dev.yorkie.helper.crossSync
 import dev.yorkie.util.YorkieException
@@ -28,6 +32,7 @@ import java.nio.ByteOrder
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -959,6 +964,68 @@ class DocumentBytesTest {
             val emptyBase = emptyDoc.persistBase()
             assertTrue(emptyDoc.pendingChanges().isEmpty())
             assertEquals(3u, emptyBase.lastCarriedClientSeq)
+        }
+
+    @Test
+    fun `T24d metaToBytesUnlessRootAheadOfBase yields to a base while root holds remote changes`() =
+        runTest {
+            val document = Document(key)
+            document.setActor(actorA)
+            lateinit var counterCreatedAt: TimeTicket
+            document.updateAsync { root, _ ->
+                counterCreatedAt = root.setNewCounter("c", 0).target.createdAt
+            }.await()
+            document.persistBase()
+            assertTrue(
+                document.metaToBytesUnlessRootAheadOfBase().contentEquals(document.metaToBytes()),
+            )
+
+            val lamport = 1001L
+            val remote = Change(
+                ChangeID(
+                    1u,
+                    lamport,
+                    actorB,
+                    VersionVector(mapOf(actorB to lamport)),
+                    1,
+                ),
+                listOf(
+                    IncreaseOperation(
+                        value = CrdtPrimitive(1, TimeTicket(lamport, 0u, actorB)),
+                        parentCreatedAt = counterCreatedAt,
+                        executedAt = TimeTicket(lamport, 1u, actorB),
+                    ),
+                ),
+            )
+            document.applyChangePack(
+                ChangePack(
+                    key,
+                    CheckPoint(1, document.checkPoint.clientSeq),
+                    listOf(remote),
+                    null,
+                    false,
+                    VersionVector(),
+                ),
+            )
+            // The flag read and the serialization are one operation: no meta is produced.
+            assertNull(document.metaToBytesUnlessRootAheadOfBase())
+
+            document.persistBase()
+            assertNotNull(document.metaToBytesUnlessRootAheadOfBase())
+
+            document.applyChangePack(
+                ChangePack(
+                    key,
+                    CheckPoint(2, document.checkPoint.clientSeq),
+                    listOf(remote.copy(id = remote.id.copy(serverSeq = 2, lamport = 1002L))),
+                    null,
+                    false,
+                    VersionVector(),
+                ),
+            )
+            assertNull(document.metaToBytesUnlessRootAheadOfBase())
+            document.resetForReanchor()
+            assertNotNull(document.metaToBytesUnlessRootAheadOfBase())
         }
 
     @Test

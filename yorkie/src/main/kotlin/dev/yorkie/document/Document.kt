@@ -2518,15 +2518,27 @@ public class Document(
      * Public — mirrors the public [toBytes] (a durable store may want to
      * inspect it directly).
      */
-    public suspend fun metaToBytes(): ByteArray = withContext(dispatcher) {
-        packBlobs(
-            listOf(
-                checkPoint.toCheckpointBytes(),
-                changeID.toByteString().toByteArray(),
-                epoch.toString().toByteArray(Charsets.UTF_8),
-                docId.toByteArray(Charsets.UTF_8),
-            ),
-        )
+    public suspend fun metaToBytes(): ByteArray = withContext(dispatcher) { buildMetaBytes() }
+
+    // Touched only under [dispatcher].
+    private fun buildMetaBytes(): ByteArray = packBlobs(
+        listOf(
+            checkPoint.toCheckpointBytes(),
+            changeID.toByteString().toByteArray(),
+            epoch.toString().toByteArray(Charsets.UTF_8),
+            docId.toByteArray(Charsets.UTF_8),
+        ),
+    )
+
+    /**
+     * [metaToBytes], or null when root holds remote changes the stored base lacks (see
+     * [hasUnpersistedRemoteChanges]) and the store needs a base instead. The flag read and
+     * the serialization happen in ONE [dispatcher] block: split across two hops, a held pack
+     * applied in between could move the checkpoint ahead of the base after the flag read
+     * false, and meta would then be written over a base that lacks those changes.
+     */
+    internal suspend fun metaToBytesUnlessRootAheadOfBase(): ByteArray? = withContext(dispatcher) {
+        if (unpersistedRemoteChanges) null else buildMetaBytes()
     }
 
     /**
@@ -2695,7 +2707,8 @@ public class Document(
      * the store. The checkpoint's serverSeq moves change by change, so after a pack held
      * partway it covers changes the stored base lacks; the store must then be given a base,
      * never meta alone, or a relaunch would resume past changes its root never received.
-     * Read by `Client.persistAfterSync`'s pure-ack branch.
+     * Read by `Client.persistAfterSync`'s pure-ack branch through
+     * [metaToBytesUnlessRootAheadOfBase], which pairs the read with the serialization.
      */
     internal suspend fun hasUnpersistedRemoteChanges(): Boolean =
         withContext(dispatcher) { unpersistedRemoteChanges }
@@ -2759,6 +2772,8 @@ public class Document(
      * caller to swap the object reference it already holds.
      */
     internal suspend fun resetForReanchor(): Unit = withContext(dispatcher) {
+        // The root was just emptied: nothing remote is left on it for a base to lack.
+        unpersistedRemoteChanges = false
         changeID = ChangeID.InitialChangeID
         checkPoint = CheckPoint.InitialCheckPoint
         localChanges.clear()

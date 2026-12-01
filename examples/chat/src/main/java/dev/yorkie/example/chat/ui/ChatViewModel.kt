@@ -31,6 +31,7 @@ import dev.yorkie.example.chat.data.ChatPresence
 import dev.yorkie.example.chat.data.DEFAULT_CHANNELS
 import dev.yorkie.example.chat.data.EMOJIS
 import dev.yorkie.example.chat.data.Message
+import dev.yorkie.example.chat.data.ReadSequence
 import dev.yorkie.example.chat.data.Reply
 import dev.yorkie.example.chat.data.addMessage
 import dev.yorkie.example.chat.data.addReply
@@ -48,6 +49,7 @@ import dev.yorkie.example.chat.data.parseRoot
 import dev.yorkie.example.chat.data.presenceMapOf
 import dev.yorkie.example.chat.data.readChannels
 import dev.yorkie.example.chat.data.readMessages
+import dev.yorkie.example.chat.data.readOffMain
 import dev.yorkie.example.chat.data.readPeople
 import dev.yorkie.example.chat.data.readPresence
 import dev.yorkie.example.chat.data.reconcileTarget
@@ -254,16 +256,28 @@ class ChatViewModel(
 
     // ---- Reading ---------------------------------------------------------------------------
 
-    /** The document's root, or null when its JSON cannot be read (the caller keeps what it has). */
-    private suspend fun rootJson(doc: Document): JsonObject? {
-        val root = parseRoot(doc.getRoot().toJson())
-        if (root == null) Timber.w("Could not read the JSON of document %s", doc.getKey())
-        return root
+    private val workspaceReads = ReadSequence()
+    private val channelReads = ReadSequence()
+
+    /**
+     * Reads [doc]'s root and extracts [extract] from it on `Dispatchers.Default`, since the
+     * stringify and the parse grow with what peers wrote and must not block the main thread.
+     * Null when the JSON cannot be read (the caller keeps what it has).
+     */
+    private suspend fun <T> readRoot(doc: Document, extract: (JsonObject) -> T): T? {
+        val result = readOffMain {
+            parseRoot(doc.getRoot().toJson())?.let(extract)
+        }
+        if (result == null) Timber.w("Could not read the JSON of document %s", doc.getKey())
+        return result
     }
 
     private suspend fun refreshWorkspace() {
-        val root = rootJson(workspace) ?: return
-        val channels = readChannels(root["channels"])
+        val doc = workspace
+        val seq = workspaceReads.begin()
+        val channels = readRoot(doc) { readChannels(it["channels"]) } ?: return
+        // Back on the main thread: a newer read may have been applied, or the screen moved on.
+        if (cleared || doc !== workspace || !workspaceReads.accept(seq)) return
         _state.update { it.copy(channels = channels) }
         onPresences()
         reconcileOpenChannel()
@@ -281,9 +295,11 @@ class ChatViewModel(
     }
 
     private suspend fun refreshChannel(doc: Document) {
-        val root = rootJson(doc) ?: return
-        val messages = readMessages(root["messages"])
-        if (channelDoc === doc) _state.update { it.copy(messages = messages) }
+        val seq = channelReads.begin()
+        val messages = readRoot(doc) { readMessages(it["messages"]) } ?: return
+        if (channelDoc === doc && channelReads.accept(seq)) {
+            _state.update { it.copy(messages = messages) }
+        }
     }
 
     private suspend fun onWorkspaceEvent(event: Document.Event) {

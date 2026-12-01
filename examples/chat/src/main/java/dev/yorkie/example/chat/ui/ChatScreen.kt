@@ -71,7 +71,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.yorkie.example.chat.data.ChannelInfo
 import dev.yorkie.example.chat.data.ChatPresence
 import dev.yorkie.example.chat.data.EMOJIS
 import dev.yorkie.example.chat.data.Message
@@ -154,14 +153,13 @@ private fun ChatBody(
     viewModel: ChatViewModel,
     onShowChannels: () -> Unit,
 ) {
-    val channel = state.channels.find { it.id == state.openId } ?: state.channels.first()
     val here = state.people.filter { it.channelId == state.openId }
     val typers = here.filter { it.typing && it.userId != state.me.userId }
     val thread = state.messages.find { it.id == state.threadId }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding()) {
-            Header(state, channel, here.size, viewModel, onShowChannels)
+            Header(state, here.size, viewModel, onShowChannels)
             Divider(color = Gray300)
             MessageList(
                 messages = state.messages,
@@ -173,8 +171,8 @@ private fun ChatBody(
             )
             TypingLine(typers.map { it.name })
             Composer(
-                placeholder = "Message #${channel.name}",
-                enabled = state.channelReady,
+                placeholder = "Message #${state.openLabel}",
+                enabled = state.canWrite,
                 onDraftChanged = viewModel::onDraftChanged,
                 onBlur = viewModel::onComposerBlur,
                 onSend = viewModel::send,
@@ -197,7 +195,6 @@ private fun ChatBody(
 @Composable
 private fun Header(
     state: ChatUiState,
-    channel: ChannelInfo,
     hereCount: Int,
     viewModel: ChatViewModel,
     onShowChannels: () -> Unit,
@@ -208,7 +205,7 @@ private fun Header(
     ) {
         TextButton(onClick = onShowChannels) { Text("☰", fontSize = 20.sp, color = Gray900) }
         Column(Modifier.weight(1f)) {
-            Text("# ${channel.name}", fontWeight = FontWeight.SemiBold, color = Gray900)
+            Text("# ${state.openLabel}", fontWeight = FontWeight.SemiBold, color = Gray900)
             Text(
                 "$hereCount here now",
                 fontSize = 12.sp,

@@ -1,0 +1,82 @@
+/*
+ * Copyright 2026 The Yorkie Authors. All rights reserved.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dev.yorkie.example.chat.ui
+
+import dev.yorkie.example.chat.data.ChannelInfo
+import dev.yorkie.example.chat.data.makeUser
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class ChatUiStateTest {
+    private val general = ChannelInfo("general", "General")
+    private val design = ChannelInfo("design", "Design")
+
+    private fun state(
+        channels: List<ChannelInfo> = listOf(general, design),
+        openId: String = "general",
+    ) = ChatUiState(
+        channels = channels,
+        me = makeUser(),
+        openId = openId,
+        channelReady = true,
+    )
+
+    @Test
+    fun test_the_label_is_the_open_channel_even_after_the_list_drops_it() {
+        val s = state(channels = listOf(design))
+        assertEquals("general (removed)", s.openLabel)
+        assertNull(s.openChannel)
+        assertEquals("General", state().openLabel)
+    }
+
+    @Test
+    fun test_the_composer_is_off_for_a_channel_the_list_no_longer_has() {
+        assertTrue(state().canWrite)
+        assertFalse(state(channels = listOf(design)).canWrite)
+        assertFalse(state().copy(channelReady = false).canWrite)
+    }
+
+    @Test
+    fun test_a_list_update_during_go_offline_moves_the_channel_after_going_online() {
+        val removed = listOf(design)
+        // Going offline: the list arrives while switching and then while offline; nothing moves.
+        assertNull(reconcileFor(removed, switching = true, offline = false))
+        assertNull(reconcileFor(removed, switching = false, offline = true))
+        // The label stays on the open channel, and writes stay off, for that whole time.
+        val offline = state(channels = removed).copy(offline = true)
+        assertEquals("general (removed)", offline.openLabel)
+        assertFalse(offline.canWrite)
+        // Going online while still switching: nothing yet; once the switch clears, it moves.
+        assertNull(reconcileFor(removed, switching = true, offline = false))
+        assertEquals("design", reconcileFor(removed, switching = false, offline = false))
+    }
+
+    private fun reconcileFor(
+        channels: List<ChannelInfo>,
+        switching: Boolean,
+        offline: Boolean,
+    ) = dev.yorkie.example.chat.data.reconcileTarget(
+        channels,
+        "general",
+        offline = offline,
+        switching = switching,
+        ready = true,
+    )
+}

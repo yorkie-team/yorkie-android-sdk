@@ -415,3 +415,23 @@ fun readChannels(raw: JsonElement?): List<ChannelInfo> {
  */
 fun initialChannelId(channels: List<ChannelInfo>, requested: String): String =
     channels.find { it.id == requested }?.id ?: channels.first().id
+
+/**
+ * The channel to move to when the stored list no longer has [openId], or null when nothing should
+ * move yet: a switch is under way, the client is offline, or no channel is ready. The caller runs
+ * this again when the switch or the reconnect ends, so a list that arrived meanwhile is not lost.
+ */
+fun reconcileTarget(
+    channels: List<ChannelInfo>,
+    openId: String,
+    offline: Boolean,
+    switching: Boolean,
+    ready: Boolean,
+): String? {
+    if (offline || switching || !ready || channels.any { it.id == openId }) return null
+    return channels.first().id
+}
+
+/** The header label of the open channel: its listed name, or its id marked removed. */
+fun openChannelLabel(channels: List<ChannelInfo>, openId: String): String =
+    channels.find { it.id == openId }?.name ?: "$openId (removed)"

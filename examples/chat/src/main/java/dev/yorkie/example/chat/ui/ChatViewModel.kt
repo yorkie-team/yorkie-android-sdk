@@ -43,12 +43,14 @@ import dev.yorkie.example.chat.data.isoTime
 import dev.yorkie.example.chat.data.makeUser
 import dev.yorkie.example.chat.data.newId
 import dev.yorkie.example.chat.data.nextIdentity
+import dev.yorkie.example.chat.data.openChannelLabel
 import dev.yorkie.example.chat.data.parseRoot
 import dev.yorkie.example.chat.data.presenceMapOf
 import dev.yorkie.example.chat.data.readChannels
 import dev.yorkie.example.chat.data.readMessages
 import dev.yorkie.example.chat.data.readPeople
 import dev.yorkie.example.chat.data.readPresence
+import dev.yorkie.example.chat.data.reconcileTarget
 import dev.yorkie.example.chat.data.toggleReaction
 import dev.yorkie.example.chat.data.workspaceInitialRoot
 import dev.yorkie.util.YorkieException
@@ -86,6 +88,18 @@ data class ChatUiState(
     val threadId: String? = null,
 ) {
     val loading get() = status == ConnectionStatus.Connecting
+
+    /** The open channel as listed now; null while the stored list has dropped it. */
+    val openChannel get() = channels.find { it.id == openId }
+
+    /** What the header shows: always the channel that is open, never a fallback. */
+    val openLabel get() = openChannelLabel(channels, openId)
+
+    /** The composer writes to the open channel, so it is off when that channel is not listed. */
+    val canWrite get() = channelReady && openChannel != null
+
+    /** The thread's parent, or null when no thread is open or the parent was trimmed. */
+    val thread get() = messages.find { it.id == threadId }
 }
 
 /**
@@ -262,9 +276,8 @@ class ChatViewModel(
      */
     private fun reconcileOpenChannel() {
         val s = _state.value
-        if (s.channels.none { it.id == s.openId } && !s.offline && !s.switching && s.channelReady) {
-            selectChannel(s.channels.first().id)
-        }
+        val target = reconcileTarget(s.channels, s.openId, s.offline, s.switching, s.channelReady)
+        if (target != null) selectChannel(target)
     }
 
     private suspend fun refreshChannel(doc: Document) {
@@ -619,7 +632,7 @@ class ChatViewModel(
      * the caller keeps the draft otherwise. False too when there is nothing to send.
      */
     suspend fun send(text: String): Boolean {
-        if (cleared) return false
+        if (cleared || !_state.value.canWrite) return false
         val doc = channelDoc ?: return false
         val clean = cleanText(text) ?: return false
         val me = _state.value.me
@@ -639,7 +652,7 @@ class ChatViewModel(
 
     /** Like [send], for a reply in the thread of [messageId]. */
     suspend fun sendReply(messageId: String, text: String): Boolean {
-        if (cleared) return false
+        if (cleared || !_state.value.canWrite) return false
         val doc = channelDoc ?: return false
         val clean = cleanText(text) ?: return false
         val me = _state.value.me

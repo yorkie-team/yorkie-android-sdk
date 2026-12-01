@@ -54,13 +54,10 @@ import dev.yorkie.document.Document.Event.SyncStatusChanged
 import dev.yorkie.document.Document.Event.WriteRejected
 import dev.yorkie.document.RestoreResult
 import dev.yorkie.document.change.Change
-import dev.yorkie.document.change.ChangePack
-import dev.yorkie.document.change.CheckPoint
 import dev.yorkie.document.json.JsonObject
 import dev.yorkie.document.presence.P
 import dev.yorkie.document.presence.PresenceInfo
 import dev.yorkie.document.presence.Presences.Companion.asPresences
-import dev.yorkie.document.time.VersionVector
 import dev.yorkie.document.toDroppedChange
 import dev.yorkie.presence.Channel
 import dev.yorkie.presence.ChannelEvent
@@ -74,7 +71,6 @@ import dev.yorkie.util.YorkieException
 import dev.yorkie.util.YorkieException.Code.ErrAlreadyAttached
 import dev.yorkie.util.YorkieException.Code.ErrChangeTooLarge
 import dev.yorkie.util.YorkieException.Code.ErrClientNotActivated
-import dev.yorkie.util.YorkieException.Code.ErrDocumentAlreadyAttached
 import dev.yorkie.util.YorkieException.Code.ErrDocumentNotAttached
 import dev.yorkie.util.YorkieException.Code.ErrDocumentNotDetached
 import dev.yorkie.util.YorkieException.Code.ErrDocumentSizeExceedsLimit
@@ -2579,11 +2575,6 @@ public class Client(
                     // successfully read this session (spec 029).
                     var restoredEnvelope = false
                     var registered = false
-                    // The client id the attach RPC carried and the document id its response
-                    // named, kept so a failure before registration can release the server
-                    // side attachment (see the finally). Null until the response arrived.
-                    var rpcClientId: String? = null
-                    var attachedDocumentId: String? = null
                     try {
                         // Actor-before-elements: setActor rewrites localChanges/changeID
                         // only, never root elements, so it must run before restoreFromBytes
@@ -2735,15 +2726,13 @@ public class Client(
                             ensureOwnsSession()
 
                             // (5) RPC — presents the restored checkpoint + epoch, if any.
-                            val sentClientId = requireClientId()
-                            rpcClientId = sentClientId
-                            suspend fun sendAttach() = sendWithPresenceBaseRetry(
+                            val response = sendWithPresenceBaseRetry(
                                 document,
                                 ownsSession = ownsSession,
                             ) { pack ->
                                 service.attachDocument(
                                     request = attachDocumentRequest {
-                                        clientId = sentClientId
+                                        clientId = requireClientId()
                                         changePack = pack
                                         schema?.let {
                                             schemaKey = it
@@ -2753,42 +2742,7 @@ public class Client(
                                     },
                                     headers = documentKey.attachmentBasedRequestHeader,
                                 )
-                            }
-
-                            var attachResult = sendAttach()
-                            // The server still holds an attachment of this key for THIS client
-                            // although the registry above just said it has none: an earlier
-                            // attach reached the server and its response never made it back.
-                            // Release that attachment and send once more. Once, not a loop: a
-                            // second refusal is surfaced as it is.
-                            val refusal = (attachResult as? ResponseMessage.Failure)?.cause
-                            if (refusal is ConnectException &&
-                                errorCodeOf(refusal) == ErrDocumentAlreadyAttached.codeString
-                            ) {
-                                val staleDocumentId = staleAttachmentDocumentId(
-                                    refusal,
-                                    sentClientId,
-                                    persistedDocId,
-                                )
-                                if (staleDocumentId != null &&
-                                    detachUnregisteredAttachment(
-                                        documentKey,
-                                        sentClientId,
-                                        staleDocumentId,
-                                        ownsSession,
-                                    )
-                                ) {
-                                    logDebug(
-                                        "AD",
-                                        "released the stale server attachment of $documentKey; " +
-                                            "retrying the attach",
-                                    )
-                                    ensureOwnsSession()
-                                    attachResult = sendAttach()
-                                }
-                            }
-                            val response = attachResult.getOrThrow()
-                            attachedDocumentId = response.documentId
+                            }.getOrThrow()
 
                             // A stale response must never mutate the document: stop BEFORE
                             // the size limit, schema rules and change pack are applied.
@@ -2938,8 +2892,6 @@ public class Client(
                             // Pre-registration: no Attachment will ever exist to release
                             // this lease (JS `client.ts` mirrors this early return).
                             sessionLockHandle?.release()
-                            // The server removed it: there is no attachment left to release.
-                            attachedDocumentId = null
                             return@async SUCCESS
                         }
 
@@ -3061,22 +3013,6 @@ public class Client(
                         // release it here. Idempotent, so a lease already released above
                         // (the Removed early return) is unaffected.
                         if (!registered) {
-                            // The server registered this attach (its response arrived) but the
-                            // client never did: nothing will ever detach it, and every later
-                            // attach of the key by this client would be refused. Best effort,
-                            // before the lease is released, and also on cancellation.
-                            val orphanId = attachedDocumentId
-                            val orphanClientId = rpcClientId
-                            if (orphanId != null && orphanClientId != null) {
-                                withContext(NonCancellable) {
-                                    detachUnregisteredAttachment(
-                                        documentKey,
-                                        orphanClientId,
-                                        orphanId,
-                                        ownsSession,
-                                    )
-                                }
-                            }
                             sessionLockHandle?.release()
                         }
                     }
@@ -3085,71 +3021,6 @@ public class Client(
                 attachingDocs -= documentKey
             }
             SUCCESS
-        }
-    }
-
-    /**
-     * Document id of the attachment the server refused to duplicate, or null when it cannot be
-     * told. The refusal reads `try attaching <documentId> to <clientId>: document already
-     * attached` and carries no structured id, so the message is the only source; it is trusted
-     * only when it names [clientId], this client. A message that names no ids at all falls back
-     * to [knownDocumentId], the id the document carried before this attach.
-     */
-    private fun staleAttachmentDocumentId(
-        refusal: ConnectException,
-        clientId: String,
-        knownDocumentId: String,
-    ): String? {
-        val match = ALREADY_ATTACHED_MESSAGE.find(refusal.message.orEmpty())
-            ?: return knownDocumentId.takeIf { it.isNotEmpty() }
-        val (documentId, owner) = match.destructured
-        return documentId.takeIf { owner == clientId }
-    }
-
-    /**
-     * Best-effort detach of an attachment the server holds for this client while the SDK has no
-     * registration for it: no presence clear, no local changes, `removeIfNotAttached = false`.
-     * Returns true when the server no longer holds it (detached, or already not attached).
-     * Never throws except for cancellation, never deactivates the client, and is skipped when
-     * the session it belongs to is gone (deactivating a session detached everything it held).
-     */
-    private suspend fun detachUnregisteredAttachment(
-        documentKey: String,
-        clientId: String,
-        documentId: String,
-        ownsSession: () -> Boolean,
-    ): Boolean {
-        if (!ownsSession()) {
-            return false
-        }
-        return try {
-            withTimeoutOrNull(ORPHAN_DETACH_TIMEOUT_MS) {
-                val response = service.detachDocument(
-                    detachDocumentRequest {
-                        this.clientId = clientId
-                        this.documentId = documentId
-                        removeIfNotAttached = false
-                        changePack = ChangePack(
-                            documentKey = documentKey,
-                            checkPoint = CheckPoint.InitialCheckPoint,
-                            changes = emptyList(),
-                            snapshot = null,
-                            isRemoved = false,
-                            versionVector = VersionVector(),
-                        ).toPBChangePack()
-                    },
-                    documentKey.attachmentBasedRequestHeader,
-                )
-                val cause = (response as? ResponseMessage.Failure)?.cause
-                val alreadyGone = cause is ConnectException &&
-                    errorCodeOf(cause) == ErrDocumentNotAttached.codeString
-                cause == null || alreadyGone
-            } ?: false
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            logDebug("AD", "releasing the unregistered attachment of $documentKey failed: $e")
-            false
         }
     }
 
@@ -4733,13 +4604,6 @@ public class Client(
         // backoff does not collapse the hold to zero. Kept private/hardcoded, not exposed
         // as a public `Client.Options` field.
         private const val RETRY_SYNC_LOOP_DELAY_MS = 1_000L
-
-        // Bound on the best-effort detach of an attachment the SDK never registered.
-        private const val ORPHAN_DETACH_TIMEOUT_MS = 5_000L
-
-        // The server's already-attached refusal: `try attaching <documentId> to <clientId>: ...`.
-        private val ALREADY_ATTACHED_MESSAGE =
-            Regex("try attaching ([0-9a-fA-F]{24}) to ([0-9a-fA-F]{24})")
 
         private const val BROADCAST_MAX_BACK_OFF = 20_000L
         private const val BROADCAST_INITIAL_RETRY_INTERVAL = 1_000

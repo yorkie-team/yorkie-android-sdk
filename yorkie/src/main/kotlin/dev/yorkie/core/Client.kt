@@ -2789,7 +2789,7 @@ public class Client(
                                     document.setDisablePresence(response.disablePresence)
                                     document.applyChangePack(pack)
                                     // Reset above: a fresh document that was never seeded.
-                                    restoreOwnPresence(document, initialPresence)
+                                    restoreOwnPresence(document, initialPresence, disablePresence)
                                     document.setDocId(response.documentId)
                                     return response
                                 }
@@ -2803,7 +2803,7 @@ public class Client(
                             // is not seeded (see (3)), so it is not repaired either: the repair
                             // would append a local change to the replayed log.
                             if (!restored) {
-                                restoreOwnPresence(document, initialPresence)
+                                restoreOwnPresence(document, initialPresence, disablePresence)
                             }
                             document.setDocId(response.documentId)
                             return response
@@ -3074,9 +3074,17 @@ public class Client(
      * document restored from the store (it was not seeded either), unless it was purged and
      * re-anchored.
      */
-    private suspend fun restoreOwnPresence(document: Document, initialPresence: P) {
-        // `isPresenceDisabled` is the server's answer, already applied to the document.
-        if (document.isPresenceDisabled() ||
+    private suspend fun restoreOwnPresence(
+        document: Document,
+        initialPresence: P,
+        disablePresence: Boolean,
+    ) {
+        // The attach asked to opt out of presence: the seed was skipped on purpose, so there is
+        // nothing to restore, even if the server kept an earlier attach's `disable_presence`
+        // (false) and answers with it. `isPresenceDisabled` is that server answer, already
+        // applied to the document.
+        if (disablePresence ||
+            document.isPresenceDisabled() ||
             document.allPresences.value[document.changeID.actor] != null
         ) {
             return

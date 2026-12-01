@@ -152,6 +152,37 @@ class ReattachPresenceTest {
     }
 
     @Test
+    fun `leaves a document alone when the request opts out but the server answers with presence`() =
+        runTest {
+            answerWithEarlierSession(PresenceChange.Clear)
+            val echo = service.attachDocumentHook
+            service.attachDocumentHook = { request ->
+                // The server keeps the first attach's value (presence on) and answers with it.
+                val response = echo!!(request)
+                val success = response as ResponseMessage.Success
+                ResponseMessage.Success(
+                    success.message.toBuilder().setDisablePresence(false).build(),
+                    emptyMap(),
+                    emptyMap(),
+                )
+            }
+            val document = Document("reattach-presence-optout")
+            client.activateAsync().await()
+
+            client.attachDocument(
+                document,
+                initialPresence = mapOf("name" to "new"),
+                syncMode = Client.SyncMode.Manual,
+                disablePresence = true,
+            ).await().getOrThrow()
+
+            assertFalse(document.allPresences.value.containsKey(document.changeID.actor))
+            assertFalse(document.hasLocalChanges(), "an opted-out attach must not put presence")
+            document.close()
+            client.deactivateAsync().await()
+        }
+
+    @Test
     fun `an explicit empty initial presence is put back as an empty entry`() = runTest {
         answerWithEarlierSession(PresenceChange.Clear)
         val document = Document("reattach-presence-empty")

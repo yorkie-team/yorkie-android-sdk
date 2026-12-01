@@ -162,8 +162,8 @@ class EditorViewModel(
 
             launch {
                 document.events.filterIsInstance<PresenceChanged>().collect {
-                    val peers = document.presences.value.values.map {
-                        gson.fromJson(it["username"], String::class.java)
+                    val peers = document.presences.value.values.mapNotNull {
+                        it["username"]
                     }
                     _uiState.update {
                         it.copy(
@@ -200,8 +200,8 @@ class EditorViewModel(
             val attachDocumentResult = client.attachDocument(
                 document,
                 initialPresence = mapOf(
-                    "username" to "\"${generateDisplayName()}\"",
-                    "color" to "\"${randomColorString()}\"",
+                    "username" to generateDisplayName(),
+                    "color" to randomColorString(),
                 ),
             ).await()
             if (!attachDocumentResult.isSuccess) {
@@ -354,10 +354,10 @@ class EditorViewModel(
                 val validTo = to.coerceIn(0, contentLength)
 
                 Selection(
-                    name = gson.fromJson(this["username"], String::class.java),
+                    name = this["username"] ?: return null,
                     from = validFrom,
                     to = validTo,
-                    color = gson.fromJson(this["color"], String::class.java),
+                    color = this["color"] ?: return null,
                 )
             } else {
                 null

@@ -6,7 +6,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.google.gson.GsonBuilder
-import com.google.gson.JsonSyntaxException
 import com.google.gson.reflect.TypeToken
 import dev.yorkie.core.Client
 import dev.yorkie.document.Document
@@ -136,9 +135,9 @@ class SimultaneousCursorsViewModel(
             val attachDocumentResult = client.attachDocument(
                 document = document,
                 initialPresence = mapOf(
-                    "name" to "\"${generateDisplayName()}\"",
-                    "color" to "\"${randomColorString()}\"",
-                    "cursorShape" to "\"cursor\"",
+                    "name" to generateDisplayName(),
+                    "color" to randomColorString(),
+                    "cursorShape" to "cursor",
                     "cursor" to gson.toJson(
                         mapOf(
                             "xPos" to 0.0,
@@ -184,19 +183,10 @@ class SimultaneousCursorsViewModel(
     }
 
     private fun updateClientPresence(clientId: String, presenceData: Map<String, String>) {
-        val name = try {
-            gson.fromJson(presenceData["name"], String::class.java)
-        } catch (e: JsonSyntaxException) {
-            null
-        }
-        val color = try {
-            gson.fromJson(presenceData["color"], String::class.java)
-        } catch (e: JsonSyntaxException) {
-            null
-        }
-        val cursorShape = CursorShape.fromString(
-            gson.fromJson(presenceData["cursorShape"], String::class.java),
-        )
+        // The SDK decodes string presence values: they are read as plain text.
+        val name = presenceData["name"]
+        val color = presenceData["color"]
+        val cursorShape = CursorShape.fromString(presenceData["cursorShape"].orEmpty())
 
         val cursor: Map<String, *> = gson.fromJson(
             presenceData["cursor"],
@@ -278,7 +268,7 @@ class SimultaneousCursorsViewModel(
         _uiState.value = _uiState.value.copy(selectedCursorShape = cursorShape)
         viewModelScope.launch {
             document.updateAsync { _, presence ->
-                presence.put(mapOf("cursorShape" to gson.toJson(cursorShape.iconName)))
+                presence.put(mapOf("cursorShape" to cursorShape.iconName))
             }.await()
         }
     }

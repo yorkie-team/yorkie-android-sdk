@@ -104,7 +104,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
 
     when (state.status) {
         ConnectionStatus.Error -> StateMessage(
-            "Couldn't reach the Yorkie server. Check that it's running, then try again.",
+            state.connectErrorMessage,
             action = ScreenAction("Try again", viewModel::retryConnect),
         )
 
@@ -233,7 +233,7 @@ private fun Header(
     }
     if (state.switchFailed) {
         Text(
-            "Couldn't switch. Tap to try again.",
+            state.switchErrorMessage,
             color = Danger,
             fontSize = 12.sp,
             modifier = Modifier.clickable(onClick = viewModel::retryChannel)

@@ -28,6 +28,7 @@ import dev.yorkie.example.chat.data.AttachGate
 import dev.yorkie.example.chat.data.ChannelInfo
 import dev.yorkie.example.chat.data.ChatClientHolder
 import dev.yorkie.example.chat.data.ChatPresence
+import dev.yorkie.example.chat.data.ClientRecoveryFailed
 import dev.yorkie.example.chat.data.DEFAULT_CHANNELS
 import dev.yorkie.example.chat.data.EMOJIS
 import dev.yorkie.example.chat.data.Message
@@ -75,6 +76,15 @@ import timber.log.Timber
 
 enum class ConnectionStatus { Connecting, Connected, Offline, Error }
 
+const val UNREACHABLE_MESSAGE =
+    "Couldn't reach the Yorkie server. Check that it's running, then try again."
+const val RECOVERY_FAILED_MESSAGE =
+    "The server still holds an earlier connection of this app and a new connection could not " +
+        "be made. Check that the server is running, then try again."
+const val SWITCH_FAILED_MESSAGE = "Couldn't switch. Tap to try again."
+const val RECOVERY_SWITCH_FAILED_MESSAGE =
+    "Couldn't open the channel on a new connection. Tap to try again."
+
 data class ChatUiState(
     val status: ConnectionStatus = ConnectionStatus.Connecting,
     val channels: List<ChannelInfo> = DEFAULT_CHANNELS,
@@ -86,10 +96,20 @@ data class ChatUiState(
     val offline: Boolean = false,
     val switching: Boolean = false,
     val switchFailed: Boolean = false,
+    /** The last failure was an orphan attachment that a new client could not get out of. */
+    val recoveryFailed: Boolean = false,
     val pendingIds: Set<String> = emptySet(),
     val threadId: String? = null,
 ) {
     val loading get() = status == ConnectionStatus.Connecting
+
+    /** What the error screen says: a failed recovery is not "server unreachable". */
+    val connectErrorMessage
+        get() = if (recoveryFailed) RECOVERY_FAILED_MESSAGE else UNREACHABLE_MESSAGE
+
+    /** What the failed-switch line says. */
+    val switchErrorMessage
+        get() = if (recoveryFailed) RECOVERY_SWITCH_FAILED_MESSAGE else SWITCH_FAILED_MESSAGE
 
     /** The open channel as listed now; null while the stored list has dropped it. */
     val openChannel get() = channels.find { it.id == openId }
@@ -141,49 +161,7 @@ class ChatViewModel(
 
     private suspend fun connect() {
         try {
-            // Collect before the attach so no event is missed.
-            workspaceJobs.forEach(Job::cancel)
-            workspaceJobs.clear()
-            val doc = workspace
-            // Captured: a reclaim may replace the fields while an attach below is still running.
-            val gate = workspaceGate
-            workspaceJobs += viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                doc.presences.collect { guarded("presence") { onPresences() } }
-            }
-            workspaceJobs += viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                doc.events.collect { guarded("workspace event") { onWorkspaceEvent(it) } }
-            }
-            clientHolder.ensureActive()
-            // A screen that was left a moment ago may still be detaching these keys.
-            awaitReleases()
-            if (cleared) return
-            // A failed detach of this key is retried; the key is not free until it works.
-            check(clientHolder.settle(prefix, ::detach)) { "the workspace is still attached" }
-            var failure: Exception? = null
-            // The attach cannot be cancelled, and when the screen is cleared meanwhile this
-            // coroutine is cancelled too, so what follows the attach runs inside the same block:
-            // after it returns, the cancellation would throw before anything could release.
-            withContext(NonCancellable) {
-                val tracking = clientHolder.trackAttach()
-                gate.begin()
-                try {
-                    attachWithRetry(tracking) {
-                        client.attachDocument(
-                            document = doc,
-                            initialPresence = presenceMapOf(initialUser),
-                            initialRoot = workspaceInitialRoot(),
-                        ).await().getOrThrow()
-                    }
-                } catch (e: Exception) {
-                    failure = e
-                } finally {
-                    // Attached: detach it. Failed: it never attached, so it is only closed.
-                    if (gate.end()) release(doc)
-                    tracking.complete()
-                }
-            }
-            if (cleared) return
-            failure?.let { throw it }
+            if (!attachWorkspace(initialUser)) return
             lastPut = null // a new attach: nothing published before it is pending
             _state.update { it.copy(status = ConnectionStatus.Connected) }
             refreshWorkspace()
@@ -201,8 +179,96 @@ class ChatViewModel(
             Timber.w("Could not join the workspace: %s", e::class.java.simpleName)
             // Not attached: nothing to detach, so the document can be closed.
             if (workspace.getStatus() != ResourceStatus.Attached) workspace.close()
-            _state.update { it.copy(status = ConnectionStatus.Error) }
+            _state.update {
+                it.copy(
+                    status = ConnectionStatus.Error,
+                    recoveryFailed = e is ClientRecoveryFailed,
+                )
+            }
         }
+    }
+
+    /**
+     * Attaches [workspace] with [presence] as its initial presence, collecting its events from
+     * before the attach. Returns false when the screen was cleared meanwhile (the attach, if it
+     * ran, has released its own document) and throws what the attach failed with. [except] is the
+     * caller's own attach registration, which must not be waited for. A refusal with
+     * `ErrDocumentAlreadyAttached` is recovered on a new client once, unless [recover] is false.
+     */
+    private suspend fun attachWorkspace(
+        presence: ChatPresence,
+        except: Job? = null,
+        recover: Boolean = true,
+    ): Boolean {
+        // Collect before the attach so no event is missed.
+        workspaceJobs.forEach(Job::cancel)
+        workspaceJobs.clear()
+        val doc = workspace
+        // Captured: a reclaim may replace the fields while an attach below is still running.
+        val gate = workspaceGate
+        workspaceJobs += viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            doc.presences.collect { guarded("presence") { onPresences() } }
+        }
+        workspaceJobs += viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            doc.events.collect { guarded("workspace event") { onWorkspaceEvent(it) } }
+        }
+        clientHolder.ensureActive()
+        // A screen that was left a moment ago may still be detaching these keys.
+        awaitReleases(except)
+        if (cleared) return false
+        // A failed detach of this key is retried; the key is not free until it works.
+        check(clientHolder.settle(prefix, ::detach)) { "the workspace is still attached" }
+        var failure: Exception? = null
+        // The attach cannot be cancelled, and when the screen is cleared meanwhile this
+        // coroutine is cancelled too, so what follows the attach runs inside the same block:
+        // after it returns, the cancellation would throw before anything could release.
+        withContext(NonCancellable) {
+            val tracking = clientHolder.trackAttach()
+            gate.begin()
+            try {
+                clientHolder.attachWithRecovery(
+                    canRecover = { recover && !cleared },
+                    onNewClient = { moveWorkspaceIfOrphaned(tracking) },
+                ) { on ->
+                    attachWithRetry(tracking) {
+                        clientHolder.bind(doc, on)
+                        on.attachDocument(
+                            document = doc,
+                            initialPresence = presenceMapOf(presence),
+                            initialRoot = workspaceInitialRoot(),
+                        ).await().getOrThrow()
+                    }
+                }
+            } catch (e: Exception) {
+                failure = e
+            } finally {
+                // Attached: detach it. Failed: it never attached, so it is only closed.
+                if (gate.end()) release(doc)
+                tracking.complete()
+            }
+        }
+        if (cleared) return false
+        failure?.let { throw it }
+        return true
+    }
+
+    /**
+     * After the client was replaced: the workspace document, if it is attached on the old client,
+     * is dropped without any call to the server (see [ChatClientHolder.isOrphaned]) and attached
+     * again on the new client, with the presence this client has now. Its subscribers move with
+     * it. Not recovered again when this fails: a fresh client has no orphan attachment.
+     */
+    private suspend fun moveWorkspaceIfOrphaned(own: Job) {
+        val old = workspace
+        if (old.getStatus() != ResourceStatus.Attached || !clientHolder.isOrphaned(old)) return
+        workspaceJobs.forEach(Job::cancel)
+        workspaceJobs.clear()
+        val presence = _state.value.me.copy(typing = false)
+        old.close() // local only: the old client is stopped
+        workspace = Document(prefix)
+        workspaceGate = AttachGate()
+        lastPut = null
+        if (attachWorkspace(presence, except = own, recover = false)) refreshWorkspace()
     }
 
     /**
@@ -226,7 +292,7 @@ class ChatViewModel(
      */
     fun retryConnect() {
         if (_state.value.status != ConnectionStatus.Error || cleared) return
-        _state.update { it.copy(status = ConnectionStatus.Connecting) }
+        _state.update { it.copy(status = ConnectionStatus.Connecting, recoveryFailed = false) }
         viewModelScope.launch {
             // Release the failed attempt's document first: it may still be attached (the failure
             // can come after the attach), and a closed or attached one cannot be attached again.
@@ -397,6 +463,7 @@ class ChatViewModel(
                 channelReady = false,
                 switching = true,
                 switchFailed = false,
+                recoveryFailed = false,
                 messages = emptyList(),
                 threadId = null,
             )
@@ -429,7 +496,10 @@ class ChatViewModel(
             awaitReleases()
             if (cleared) return
             val key = channelKey(prefix, channelId)
-            val reused = kept.remove(key)
+            // A kept document of a replaced client is gone with that client: closed, not resumed.
+            val reused = kept.remove(key)?.takeUnless {
+                clientHolder.isOrphaned(it).also { orphan -> if (orphan) it.close() }
+            }
             reusedDoc = reused
             if (reused == null) {
                 check(clientHolder.settle(key, ::detach)) { "the channel is still attached" }
@@ -472,7 +542,13 @@ class ChatViewModel(
             if (doc != null && !cleared && doc !== reusedDoc) {
                 if (doc.getStatus() == ResourceStatus.Attached) release(doc) else doc.close()
             }
-            _state.update { it.copy(switching = false, switchFailed = true) }
+            _state.update {
+                it.copy(
+                    switching = false,
+                    switchFailed = true,
+                    recoveryFailed = e is ClientRecoveryFailed,
+                )
+            }
         }
     }
 
@@ -495,12 +571,18 @@ class ChatViewModel(
                 throw e
             }
         } else {
-            attachWithRetry(tracking) {
-                client.attachDocument(
-                    document = opening,
-                    initialRoot = channelInitialRoot(channelId),
-                    disablePresence = true,
-                ).await().getOrThrow()
+            clientHolder.attachWithRecovery(
+                canRecover = { !cleared },
+                onNewClient = { moveWorkspaceIfOrphaned(tracking) },
+            ) { on ->
+                attachWithRetry(tracking) {
+                    clientHolder.bind(opening, on)
+                    on.attachDocument(
+                        document = opening,
+                        initialRoot = channelInitialRoot(channelId),
+                        disablePresence = true,
+                    ).await().getOrThrow()
+                }
             }
         }
     }
@@ -528,6 +610,11 @@ class ChatViewModel(
 
     /** Detaches [doc] and closes it. Returns false, with the error logged, when the detach fails. */
     private suspend fun detach(doc: Document): Boolean {
+        if (clientHolder.isOrphaned(doc)) {
+            // Its client was replaced and stopped: nothing is sent to the server for it.
+            doc.close()
+            return true
+        }
         try {
             client.detachDocument(doc).await().getOrThrow()
         } catch (e: CancellationException) {

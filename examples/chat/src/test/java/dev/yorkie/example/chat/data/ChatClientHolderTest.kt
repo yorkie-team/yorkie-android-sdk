@@ -17,11 +17,16 @@
 package dev.yorkie.example.chat.data
 
 import dev.yorkie.core.Client
+import dev.yorkie.document.Document
+import dev.yorkie.util.YorkieException
 import java.util.Collections
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotSame
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -185,5 +190,191 @@ class ChatClientHolderTest {
         order += "new attaches"
 
         assertEquals(listOf("old detached", "new attaches"), order)
+    }
+
+    // ---- Recovery from an orphan attachment ----------------------------------------------
+
+    private val extras = mutableListOf<Client>()
+
+    private fun spareClient() = Client(options = Client.Options(), host = "0.0.0.0").also {
+        extras += it
+    }
+
+    private fun refusal() = YorkieException(
+        YorkieException.Code.ErrDocumentAlreadyAttached,
+        "document is already attached",
+    )
+
+    /** What the holder was told to do, to prove that nothing was detached or deactivated. */
+    private class Recorder {
+        val activated = Collections.synchronizedList(mutableListOf<Client>())
+        val retired = Collections.synchronizedList(mutableListOf<Client>())
+    }
+
+    private fun recoveringHolder(
+        recorder: Recorder,
+        activateFails: Boolean = false,
+        withFactory: Boolean = true,
+    ): ChatClientHolder {
+        val factory: (() -> Client)? = if (withFactory) ({ spareClient() }) else null
+        return ChatClientHolder(
+            client,
+            newClient = factory,
+            activate = { c ->
+                if (activateFails) error("unreachable")
+                recorder.activated += c
+            },
+            retire = { c -> recorder.retired += c },
+        )
+    }
+
+    @AfterTest
+    fun closeSpares() = extras.forEach { it.close() }
+
+    @Test
+    fun test_a_refused_attach_is_retried_once_on_a_new_activated_client() = runBlocking {
+        val recorder = Recorder()
+        val subject = recoveringHolder(recorder)
+        val seen = mutableListOf<Client>()
+
+        subject.attachWithRecovery { on ->
+            seen += on
+            if (seen.size == 1) throw refusal()
+        }
+
+        assertEquals(2, seen.size)
+        assertSame(client, seen[0])
+        assertNotSame(client, seen[1])
+        assertSame(subject.client, seen[1], "the holder now hands out the new client")
+        assertEquals(listOf(seen[1]), recorder.activated)
+        // The old client is only stopped locally.
+        assertEquals(listOf(client), recorder.retired)
+    }
+
+    @Test
+    fun test_the_new_client_is_in_place_before_the_other_documents_move() = runBlocking {
+        val subject = recoveringHolder(Recorder())
+        var movedOn: Client? = null
+
+        subject.attachWithRecovery(onNewClient = { movedOn = subject.client }) { on ->
+            if (on === client) throw refusal()
+        }
+
+        assertNotSame(client, movedOn)
+    }
+
+    @Test
+    fun test_other_errors_are_not_recovered() = runBlocking {
+        val recorder = Recorder()
+        val subject = recoveringHolder(recorder)
+
+        val other = YorkieException(YorkieException.Code.ErrAlreadyAttached, "x")
+        val thrown = assertFailsWith<YorkieException> {
+            subject.attachWithRecovery { throw other }
+        }
+
+        assertSame(other, thrown)
+        assertSame(client, subject.client)
+        assertEquals(emptyList(), recorder.retired)
+    }
+
+    @Test
+    fun test_a_second_refusal_on_the_new_client_is_thrown_not_looped() = runBlocking {
+        val subject = recoveringHolder(Recorder())
+        var attempts = 0
+
+        assertFailsWith<YorkieException> {
+            subject.attachWithRecovery {
+                attempts++
+                throw refusal()
+            }
+        }
+
+        assertEquals(2, attempts)
+    }
+
+    @Test
+    fun test_a_client_that_cannot_be_activated_keeps_the_old_one_and_fails_clearly() = runBlocking {
+        val recorder = Recorder()
+        val subject = recoveringHolder(recorder, activateFails = true)
+
+        val failure = assertFailsWith<ClientRecoveryFailed> {
+            subject.attachWithRecovery { throw refusal() }
+        }
+
+        assertEquals(
+            YorkieException.Code.ErrDocumentAlreadyAttached,
+            (failure.cause as YorkieException).code,
+        )
+        assertSame(client, subject.client)
+        // Only the half-made new client was dropped; the old one is not touched.
+        assertEquals(1, recorder.retired.size)
+        assertNotSame(client, recorder.retired.single())
+    }
+
+    @Test
+    fun test_without_a_way_to_make_a_client_the_recovery_fails() = runBlocking {
+        val subject = recoveringHolder(Recorder(), withFactory = false)
+
+        assertFailsWith<ClientRecoveryFailed> {
+            subject.attachWithRecovery { throw refusal() }
+        }
+        Unit
+    }
+
+    @Test
+    fun test_a_recovery_that_is_not_allowed_throws_the_refusal() = runBlocking {
+        val subject = recoveringHolder(Recorder())
+
+        val thrown = assertFailsWith<YorkieException> {
+            subject.attachWithRecovery(canRecover = { false }) { throw refusal() }
+        }
+
+        assertEquals(YorkieException.Code.ErrDocumentAlreadyAttached, thrown.code)
+        assertSame(client, subject.client)
+    }
+
+    @Test
+    fun test_two_callers_that_fail_together_make_one_new_client() = runBlocking {
+        val recorder = Recorder()
+        val subject = recoveringHolder(recorder)
+
+        val results = listOf(
+            async(Dispatchers.Default) { subject.replaceClient(client) },
+            async(Dispatchers.Default) { subject.replaceClient(client) },
+        ).map { it.await() }
+
+        assertEquals(listOf(true, true), results)
+        assertEquals(1, recorder.activated.size)
+        assertEquals(listOf(client), recorder.retired)
+    }
+
+    @Test
+    fun test_a_document_of_the_old_client_is_orphaned_after_the_swap() = runBlocking {
+        val subject = recoveringHolder(Recorder())
+        val onOld = Document("on-old")
+        val unbound = Document("unbound")
+        subject.bind(onOld, client)
+        assertFalse(subject.isOrphaned(onOld))
+
+        assertTrue(subject.replaceClient(client))
+
+        assertTrue(subject.isOrphaned(onOld))
+        assertFalse(subject.isOrphaned(unbound), "a document never attached is not orphaned")
+        val onNew = Document("on-new")
+        subject.bind(onNew, subject.client)
+        assertFalse(subject.isOrphaned(onNew))
+    }
+
+    @Test
+    fun test_a_retained_orphan_is_only_closed_when_its_key_is_settled() = runBlocking {
+        val subject = recoveringHolder(Recorder())
+        val doc = Document("retained-orphan")
+        subject.bind(doc, client)
+        subject.retain(doc)
+        assertTrue(subject.replaceClient(client))
+
+        assertTrue(subject.settle("retained-orphan") { error("no detach for an orphan") })
+        assertFalse(subject.isRetained("retained-orphan"))
     }
 }

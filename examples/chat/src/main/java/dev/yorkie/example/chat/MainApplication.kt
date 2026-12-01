@@ -25,13 +25,13 @@ class MainApplication : Application() {
 
     /** The one client the whole app uses: the workspace and the open channel attach on it. */
     val clientHolder: ChatClientHolder by lazy {
-        ChatClientHolder(
-            Client(
-                options = Client.Options(apiKey = BuildConfig.YORKIE_API_KEY),
-                host = BuildConfig.YORKIE_SERVER_URL,
-            ),
-        )
+        ChatClientHolder(newClient(), ::newClient)
     }
+
+    private fun newClient() = Client(
+        options = Client.Options(apiKey = BuildConfig.YORKIE_API_KEY),
+        host = BuildConfig.YORKIE_SERVER_URL,
+    )
 
     override fun onCreate() {
         super.onCreate()

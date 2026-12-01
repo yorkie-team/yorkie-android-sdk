@@ -19,6 +19,10 @@ package dev.yorkie.example.chat.data
 import dev.yorkie.core.Client
 import dev.yorkie.core.ResourceStatus
 import dev.yorkie.document.Document
+import dev.yorkie.util.YorkieException
+import java.util.Collections
+import java.util.WeakHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,15 +31,40 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/** The attach could not be recovered on a new client; [cause] is the original refusal. */
+class ClientRecoveryFailed(cause: Throwable) :
+    Exception("Could not recover the attachment on a new client", cause)
 
 /**
  * Owns the app's shared [Client]. It activates the client once, however many callers ask at the
  * same time, and serialises the release of documents: a screen that is left detaches its
  * documents here, and the next screen waits for that before attaching the same keys, so a quick
  * leave and reopen never meets "already attached".
+ *
+ * When the server keeps an attachment this client never learnt about (an attach whose response
+ * was lost), every later attach of that key by the client is refused with
+ * `ErrDocumentAlreadyAttached`, and only a new client gets out. [attachWithRecovery] then swaps
+ * in a fresh client built by [newClient] and activated by [activate]. The failed client is only
+ * stopped locally with [retire] (`Client.close`) and dropped: it is never detached or
+ * deactivated, because on the server a detach removes the document when the project removes
+ * documents on detach and no other client has it attached, and a re-attach would push changes
+ * the server already has.
  */
-class ChatClientHolder(val client: Client) {
+class ChatClientHolder(
+    client: Client,
+    private val newClient: (() -> Client)? = null,
+    private val activate: suspend (Client) -> Unit = { it.activateAsync().await().getOrThrow() },
+    private val retire: (Client) -> Unit = { it.close() },
+) {
+    /** The client in use. Replaced by [attachWithRecovery]; callers read it at the time of use. */
+    @Volatile
+    var client: Client = client
+        private set
+
     private val mutex = Mutex()
+    private val owners = Collections.synchronizedMap(WeakHashMap<Document, Client>())
     private val releaseScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var lastRelease: Job? = null
 
@@ -48,6 +77,71 @@ class ChatClientHolder(val client: Client) {
         mutex.withLock {
             if (client.isActive) return
             client.activateAsync().await().getOrThrow()
+        }
+    }
+
+    /** Records that [doc] is about to be attached on [on], before the attach starts. */
+    fun bind(doc: Document, on: Client) {
+        owners[doc] = on
+    }
+
+    /**
+     * Whether [doc] belongs to a client that was replaced. Nothing may be sent for it: its client
+     * is stopped, and the server must not get a detach for it. It is only closed locally.
+     */
+    fun isOrphaned(doc: Document): Boolean {
+        val owner = owners[doc] ?: return false
+        return owner !== client
+    }
+
+    /**
+     * Swaps in a fresh, activated client for [failed] and retires [failed] locally. Returns true
+     * when the holder now has a client other than [failed] (another caller may have swapped it
+     * already), false when there is no way to build one or the new one could not be activated
+     * (the holder then keeps [failed]).
+     */
+    suspend fun replaceClient(failed: Client): Boolean {
+        val factory = newClient ?: return false
+        mutex.withLock {
+            if (client !== failed) return true
+            val fresh = factory()
+            try {
+                activate(fresh)
+            } catch (e: CancellationException) {
+                retire(fresh)
+                throw e
+            } catch (e: Exception) {
+                retire(fresh)
+                return false
+            }
+            client = fresh
+        }
+        // Local only, off the caller's thread: stops the sync loops and watch streams, sends
+        // neither a detach nor a deactivate.
+        withContext(Dispatchers.IO) { retire(failed) }
+        return true
+    }
+
+    /**
+     * Runs [attach] on the current client. When it fails with `ErrDocumentAlreadyAttached` and
+     * [canRecover] allows it, replaces the client (see [replaceClient]), calls [onNewClient] so
+     * the caller can move its other open documents to the new client, and runs [attach] once more
+     * on it. Throws [ClientRecoveryFailed] when no new client could be made, and whatever the
+     * second attempt throws. Any other failure is thrown as it is.
+     */
+    suspend fun attachWithRecovery(
+        canRecover: () -> Boolean = { true },
+        onNewClient: suspend () -> Unit = {},
+        attach: suspend (Client) -> Unit,
+    ) {
+        val used = client
+        try {
+            attach(used)
+        } catch (e: YorkieException) {
+            if (e.code != YorkieException.Code.ErrDocumentAlreadyAttached || !canRecover()) throw e
+            if (!replaceClient(used)) throw ClientRecoveryFailed(e)
+            onNewClient()
+            attach(client)
         }
     }
 
@@ -111,12 +205,12 @@ class ChatClientHolder(val client: Client) {
      * Makes [key] free to attach: retries the detach of its retained document with [detach], which
      * returns true when the document is detached and closed. Returns false when the document is
      * still attached, so the caller must not attach the key; it stays retained for the next try.
-     * A retained document that is no longer attached (the client was deactivated meanwhile) is
-     * only closed. Call it after [awaitReleased], so that the release that retained it is over.
+     * A retained document that is no longer attached (the client was deactivated meanwhile) or
+     * belongs to a replaced client is only closed. Call it after [awaitReleased], so that the release that retained it is over.
      */
     suspend fun settle(key: String, detach: suspend (Document) -> Boolean): Boolean {
         val doc = synchronized(this) { retained[key] } ?: return true
-        if (!client.isActive || doc.getStatus() != ResourceStatus.Attached) {
+        if (!client.isActive || doc.getStatus() != ResourceStatus.Attached || isOrphaned(doc)) {
             synchronized(this) { retained.remove(key) }
             doc.close()
             return true

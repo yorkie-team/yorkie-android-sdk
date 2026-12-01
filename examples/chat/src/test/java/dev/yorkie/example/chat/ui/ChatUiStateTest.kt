@@ -91,6 +91,18 @@ class ChatUiStateTest {
         assertNull(trimmed.thread)
     }
 
+    @Test
+    fun test_a_failed_recovery_is_not_reported_as_an_unreachable_server() {
+        val plain = state().copy(status = ConnectionStatus.Error)
+        assertEquals(UNREACHABLE_MESSAGE, plain.connectErrorMessage)
+        assertEquals(SWITCH_FAILED_MESSAGE, plain.switchErrorMessage)
+
+        val failed = plain.copy(recoveryFailed = true)
+        assertEquals(RECOVERY_FAILED_MESSAGE, failed.connectErrorMessage)
+        assertEquals(RECOVERY_SWITCH_FAILED_MESSAGE, failed.switchErrorMessage)
+        assertFalse(failed.connectErrorMessage.contains("reach"))
+    }
+
     private fun reconcileFor(
         channels: List<ChannelInfo>,
         switching: Boolean,

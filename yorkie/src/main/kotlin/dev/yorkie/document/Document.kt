@@ -1919,7 +1919,7 @@ public class Document(
                         CheckPoint(change.id.serverSeq, checkPoint.clientSeq),
                     )
                     // The store's base predates this change, and a pack held later never
-                    // reaches the sync-site persist: see [hasUnpersistedRemoteChanges].
+                    // reaches the sync-site persist: see [metaToBytesUnlessRootAheadOfBase].
                     unpersistedRemoteChanges = true
                 }
                 changeID = if (disableGC) {
@@ -2532,7 +2532,7 @@ public class Document(
 
     /**
      * [metaToBytes], or null when root holds remote changes the stored base lacks (see
-     * [hasUnpersistedRemoteChanges]) and the store needs a base instead. The flag read and
+     * [unpersistedRemoteChanges]) and the store needs a base instead. The flag read and
      * the serialization happen in ONE [dispatcher] block: split across two hops, a held pack
      * applied in between could move the checkpoint ahead of the base after the flag read
      * false, and meta would then be written over a base that lacks those changes.
@@ -2698,20 +2698,13 @@ public class Document(
      */
     internal data class PersistBase(val snapshot: ByteArray, val lastCarriedClientSeq: UInt)
 
-    // Set when a remote change lands on root, cleared when a base is read for the store
-    // ([persistBase]). Touched only under [dispatcher].
+    // True when a remote change has been applied to root since the last base was taken for the
+    // store ([persistBase] clears it). The checkpoint's serverSeq moves change by change, so
+    // after a pack held partway it covers changes the stored base lacks; the store must then be
+    // given a base, never meta alone, or a relaunch would resume past changes its root never
+    // received. Read only through [metaToBytesUnlessRootAheadOfBase]. Touched only under
+    // [dispatcher].
     private var unpersistedRemoteChanges = false
-
-    /**
-     * True when a remote change has been applied to root since the last base was taken for
-     * the store. The checkpoint's serverSeq moves change by change, so after a pack held
-     * partway it covers changes the stored base lacks; the store must then be given a base,
-     * never meta alone, or a relaunch would resume past changes its root never received.
-     * Read by `Client.persistAfterSync`'s pure-ack branch through
-     * [metaToBytesUnlessRootAheadOfBase], which pairs the read with the serialization.
-     */
-    internal suspend fun hasUnpersistedRemoteChanges(): Boolean =
-        withContext(dispatcher) { unpersistedRemoteChanges }
 
     /**
      * The atomic base read a store write needs: a [toBytes]-equal snapshot

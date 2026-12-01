@@ -911,15 +911,16 @@ public class Client(
     /**
      * The post-sync persist decision, run after [Document.applyChangePack]/
      * [Document.acknowledgePushedChanges] (JS `client.ts`'s sync-site persist; the deferred
-     * decision itself does NOT hold the document's mutex). [movedRoot] is true only when the response's remote state (changes or a snapshot)
-     * was actually applied to the root this sync -- a dropped push-only/sync-off pack never moves
-     * it, even though it carried changes or a snapshot (#1401, `bed81143`). A moved root rewrites
-     * the base, because the append log holds only LOCAL changes — writing meta alone
+     * decision itself does NOT hold the document's mutex). [movedRoot] is true only when the
+     * response's remote state (changes or a snapshot) was actually applied to the root this sync
+     * -- a dropped push-only/sync-off pack never moves it, even though it carried changes or a
+     * snapshot (#1401, `bed81143`). A moved root rewrites the base,
+     * because the append log holds only LOCAL changes — writing meta alone
      * would advance the persisted `serverSeq` past a root the store never received. A poisoned
      * pure ack repairs the same way: the append's repair-on-next-edit path cannot cover a
      * client with nothing left to edit. A pure ack while the root holds remote changes the
      * stored base lacks (a pack held partway: the checkpoint follows root change by change, see
-     * [Document.hasUnpersistedRemoteChanges]) repairs too. A healthy pure ack (including a
+     * [Document.metaToBytesUnlessRootAheadOfBase]) repairs too. A healthy pure ack (including a
      * dropped pack's ack) writes meta only, leaving the snapshot and the log untouched.
      *
      * The pure-ack branch cannot decide from what [append] leaves synchronously behind: [append]

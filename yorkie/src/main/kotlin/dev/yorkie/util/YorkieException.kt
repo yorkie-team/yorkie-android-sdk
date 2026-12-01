@@ -107,6 +107,10 @@ public open class YorkieException(
         // already attached (or being attached) to this client.
         ErrAlreadyAttached("ErrAlreadyAttached"),
 
+        // ErrDocumentAlreadyAttached is returned by the server when the client already holds an
+        // attachment of the document (a lost attach response leaves one behind).
+        ErrDocumentAlreadyAttached("ErrDocumentAlreadyAttached"),
+
         // ErrDocumentSizeExceedsLimit is returned when the document size exceeds the limit.
         ErrDocumentSizeExceedsLimit("ErrDocumentSizeExceedsLimit"),
 

@@ -2469,6 +2469,12 @@ public class Client(
      * pushed and presence updates from [Document.updateAsync] are dropped.
      * Honored on first attach only; the server persists the value and
      * returns it on subsequent attaches.
+     *
+     * If the attach response is lost, the server may still hold the attachment, and a later
+     * attach of the same key by this client fails with
+     * [YorkieException.Code.ErrDocumentAlreadyAttached] until the client is deactivated. The
+     * SDK does not detach automatically: a detach can remove the document under the project's
+     * `RemoveOnDetach` and can duplicate pending changes.
      */
     public fun attachDocument(
         document: Document,

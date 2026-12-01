@@ -85,6 +85,34 @@ const val SWITCH_FAILED_MESSAGE = "Couldn't switch. Tap to try again."
 const val RECOVERY_SWITCH_FAILED_MESSAGE =
     "Couldn't open the channel on a new connection. Tap to try again."
 
+/**
+ * The workspace document could not be attached again on the new client after a recovery (see
+ * `moveWorkspaceIfOrphaned`). The screen then has no workspace, so it is a connection error, not
+ * a failed channel switch.
+ */
+class WorkspaceMoveFailed(cause: Throwable) :
+    Exception("Could not move the workspace to the new client", cause)
+
+/**
+ * The state after opening a channel failed with [e]. A lost workspace ([WorkspaceMoveFailed])
+ * goes to the error screen, whose "Try again" attaches the workspace and the channel again; any
+ * other failure is a failed switch that is retried by choosing a channel.
+ */
+fun ChatUiState.afterSwitchFailure(e: Throwable): ChatUiState = when (e) {
+    is WorkspaceMoveFailed -> copy(
+        status = ConnectionStatus.Error,
+        switching = false,
+        switchFailed = false,
+        recoveryFailed = true,
+    )
+
+    else -> copy(
+        switching = false,
+        switchFailed = true,
+        recoveryFailed = e is ClientRecoveryFailed,
+    )
+}
+
 data class ChatUiState(
     val status: ConnectionStatus = ConnectionStatus.Connecting,
     val channels: List<ChannelInfo> = DEFAULT_CHANNELS,
@@ -256,7 +284,9 @@ class ChatViewModel(
      * After the client was replaced: the workspace document, if it is attached on the old client,
      * is dropped without any call to the server (see [ChatClientHolder.isOrphaned]) and attached
      * again on the new client, with the presence this client has now. Its subscribers move with
-     * it. Not recovered again when this fails: a fresh client has no orphan attachment.
+     * it. Not recovered again when this fails: a fresh client has no orphan attachment. A failure
+     * is thrown as [WorkspaceMoveFailed]: the old workspace is already closed, so the caller must
+     * show the connection error, whose "Try again" attaches the workspace again.
      */
     private suspend fun moveWorkspaceIfOrphaned(own: Job) {
         val old = workspace
@@ -268,7 +298,13 @@ class ChatViewModel(
         workspace = Document(prefix)
         workspaceGate = AttachGate()
         lastPut = null
-        if (attachWorkspace(presence, except = own, recover = false)) refreshWorkspace()
+        try {
+            if (attachWorkspace(presence, except = own, recover = false)) refreshWorkspace()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw WorkspaceMoveFailed(e)
+        }
     }
 
     /**
@@ -542,13 +578,7 @@ class ChatViewModel(
             if (doc != null && !cleared && doc !== reusedDoc) {
                 if (doc.getStatus() == ResourceStatus.Attached) release(doc) else doc.close()
             }
-            _state.update {
-                it.copy(
-                    switching = false,
-                    switchFailed = true,
-                    recoveryFailed = e is ClientRecoveryFailed,
-                )
-            }
+            _state.update { it.afterSwitchFailure(e) }
         }
     }
 

@@ -17,6 +17,7 @@
 package dev.yorkie.example.chat.ui
 
 import dev.yorkie.example.chat.data.ChannelInfo
+import dev.yorkie.example.chat.data.ClientRecoveryFailed
 import dev.yorkie.example.chat.data.Message
 import dev.yorkie.example.chat.data.Reply
 import dev.yorkie.example.chat.data.makeUser
@@ -114,4 +115,26 @@ class ChatUiStateTest {
         switching = switching,
         ready = true,
     )
+
+    @Test
+    fun test_a_lost_workspace_after_a_recovery_is_a_connection_error() {
+        val s = state().copy(status = ConnectionStatus.Connected, switching = true)
+            .afterSwitchFailure(WorkspaceMoveFailed(IllegalStateException()))
+        assertEquals(ConnectionStatus.Error, s.status)
+        assertFalse(s.switching)
+        assertFalse(s.switchFailed)
+        assertEquals(RECOVERY_FAILED_MESSAGE, s.connectErrorMessage)
+    }
+
+    @Test
+    fun test_other_channel_failures_stay_a_failed_switch() {
+        val base = state().copy(status = ConnectionStatus.Connected, switching = true)
+        val plain = base.afterSwitchFailure(IllegalStateException())
+        assertEquals(ConnectionStatus.Connected, plain.status)
+        assertTrue(plain.switchFailed)
+        assertEquals(SWITCH_FAILED_MESSAGE, plain.switchErrorMessage)
+        val recovery = base.afterSwitchFailure(ClientRecoveryFailed(IllegalStateException()))
+        assertEquals(ConnectionStatus.Connected, recovery.status)
+        assertEquals(RECOVERY_SWITCH_FAILED_MESSAGE, recovery.switchErrorMessage)
+    }
 }

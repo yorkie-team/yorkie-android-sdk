@@ -114,6 +114,8 @@ public open class YorkieException(
          * After an attach response is lost, the server may still hold the attachment, and
          * a later attach of the same key by the same client is refused with this code
          * until the client is deactivated (yorkie-team/yorkie-js-sdk#1569).
+         * [dev.yorkie.core.Client.attachDocument] maps the server's refusal to a
+         * [YorkieException] with this code, so it returns `Result.failure(YorkieException)`.
          *
          * The SDK does not detach automatically to recover: a detach can remove the
          * document when the project has `RemoveOnDetach` and no other client has it

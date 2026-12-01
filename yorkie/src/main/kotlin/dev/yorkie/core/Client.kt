@@ -87,6 +87,7 @@ import dev.yorkie.util.createSingleThreadDispatcher
 import dev.yorkie.util.errorCodeOf
 import dev.yorkie.util.errorMetadataOf
 import dev.yorkie.util.handleConnectException
+import dev.yorkie.util.toYorkieAttachFailure
 import java.io.Closeable
 import java.io.InterruptedIOException
 import java.util.Collections
@@ -2472,6 +2473,7 @@ public class Client(
      *
      * If the attach response is lost, the server may still hold the attachment, and a later
      * attach of the same key by this client fails with
+     * `Result.failure(YorkieException)` whose code is
      * [YorkieException.Code.ErrDocumentAlreadyAttached] until the client is deactivated. The
      * SDK does not detach automatically: a detach can remove the document under the project's
      * `RemoveOnDetach` and can duplicate pending changes.
@@ -3011,8 +3013,12 @@ public class Client(
                             }
                         }
                         // attach is a one-shot call site -- surface the injector's own
-                        // error, not connect-kotlin's wrapper.
-                        return@async Result.failure(e.unwrapInjectorError())
+                        // error, not connect-kotlin's wrapper. A server refusal that carries
+                        // ErrDocumentAlreadyAttached becomes a YorkieException, so apps can
+                        // match it without depending on connect-kotlin.
+                        return@async Result.failure(
+                            e.unwrapInjectorError().toYorkieAttachFailure(),
+                        )
                     } finally {
                         // Pre-registration failure (including a cancellation rethrown by
                         // ensureActive above): no Attachment exists to own the lease, so

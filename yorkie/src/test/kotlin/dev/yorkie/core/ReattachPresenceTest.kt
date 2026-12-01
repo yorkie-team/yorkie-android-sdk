@@ -1,6 +1,9 @@
 package dev.yorkie.core
 
+import com.connectrpc.Code
+import com.connectrpc.ConnectException
 import com.connectrpc.ResponseMessage
+import com.google.rpc.ErrorInfo
 import dev.yorkie.api.toPBChange
 import dev.yorkie.api.v1.attachDocumentResponse
 import dev.yorkie.api.v1.changePack
@@ -13,6 +16,9 @@ import dev.yorkie.document.change.Change
 import dev.yorkie.document.change.ChangeID
 import dev.yorkie.document.presence.PresenceChange
 import dev.yorkie.document.time.VersionVector
+import dev.yorkie.util.YorkieException
+import io.mockk.every
+import io.mockk.mockk
 import io.mockk.spyk
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -195,4 +201,37 @@ class ReattachPresenceTest {
         document.close()
         client.deactivateAsync().await()
     }
+
+    @Test
+    fun `attachDocument returns a YorkieException when the server says already attached`() =
+        runTest {
+            service.attachDocumentHook = {
+                ResponseMessage.Failure(
+                    mockk<ConnectException>(relaxed = true) {
+                        every { code } returns Code.FAILED_PRECONDITION
+                        every { message } returns "document is already attached"
+                        every { unpackedDetails(ErrorInfo::class) } returns listOf(
+                            ErrorInfo.newBuilder()
+                                .putMetadata("code", "ErrDocumentAlreadyAttached")
+                                .build(),
+                        )
+                    },
+                    emptyMap(),
+                    emptyMap(),
+                )
+            }
+            client.activateAsync().await()
+
+            val result = client.attachDocument(
+                Document("already-attached"),
+                syncMode = Client.SyncMode.Manual,
+            ).await()
+
+            val error = result.exceptionOrNull()
+            assertTrue(error is YorkieException, "got: $error")
+            assertEquals(YorkieException.Code.ErrDocumentAlreadyAttached, error.code)
+            assertEquals("document is already attached", error.errorMessage)
+            assertTrue(client.isActive, "the client stays active")
+            client.deactivateAsync().await()
+        }
 }

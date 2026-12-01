@@ -6,6 +6,7 @@ import com.google.rpc.ErrorInfo
 import dev.yorkie.util.YorkieException.Code.ErrChangeTooLarge
 import dev.yorkie.util.YorkieException.Code.ErrClientNotActivated
 import dev.yorkie.util.YorkieException.Code.ErrClientNotFound
+import dev.yorkie.util.YorkieException.Code.ErrDocumentAlreadyAttached
 import dev.yorkie.util.YorkieException.Code.ErrDocumentSizeExceedsLimit
 import dev.yorkie.util.YorkieException.Code.ErrEpochMismatch
 import dev.yorkie.util.YorkieException.Code.ErrTooManyAttachments
@@ -77,4 +78,18 @@ fun errorCodeOf(exception: ConnectException): String {
 fun errorMetadataOf(exception: ConnectException): Map<String, String>? {
     val infos = exception.unpackedDetails(ErrorInfo::class)
     return infos.firstOrNull()?.metadataMap
+}
+
+/**
+ * Maps a server refusal of an attach that carries [ErrDocumentAlreadyAttached] to a
+ * [YorkieException] with that code and the server's message. Any other failure is returned
+ * unchanged.
+ */
+internal fun Throwable.toYorkieAttachFailure(): Throwable {
+    val exception = this as? ConnectException ?: return this
+    if (errorCodeOf(exception) != ErrDocumentAlreadyAttached.codeString) return this
+    return YorkieException(
+        ErrDocumentAlreadyAttached,
+        exception.message?.takeIf { it.isNotBlank() } ?: "document is already attached",
+    )
 }

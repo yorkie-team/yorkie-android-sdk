@@ -240,6 +240,15 @@ private fun Header(
                 .padding(horizontal = 16.dp, vertical = 4.dp),
         )
     }
+    if (state.toggleFailed) {
+        // Not clickable: the button above tries again (the JS example shows a plain line too).
+        Text(
+            TOGGLE_FAILED_MESSAGE,
+            color = Danger,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+    }
 }
 
 @Composable

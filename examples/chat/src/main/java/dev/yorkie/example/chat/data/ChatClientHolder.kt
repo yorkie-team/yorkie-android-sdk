@@ -125,9 +125,11 @@ class ChatClientHolder(
     /**
      * Runs [attach] on the current client. When it fails with `ErrDocumentAlreadyAttached` and
      * [canRecover] allows it, replaces the client (see [replaceClient]), calls [onNewClient] so
-     * the caller can move its other open documents to the new client, and runs [attach] once more
-     * on it. Throws [ClientRecoveryFailed] when no new client could be made, and whatever the
-     * second attempt throws. Any other failure is thrown as it is.
+     * the caller can re-attach the documents it still holds on the old client (the chat screen
+     * re-attaches its workspace), and runs [attach] once more
+     * on it. Throws [ClientRecoveryFailed] when no new client could be made or the new one is
+     * refused the same way, and whatever else the second attempt throws. Any other failure is
+     * thrown as it is.
      */
     suspend fun attachWithRecovery(
         canRecover: () -> Boolean = { true },
@@ -141,7 +143,15 @@ class ChatClientHolder(
             if (e.code != YorkieException.Code.ErrDocumentAlreadyAttached || !canRecover()) throw e
             if (!replaceClient(used)) throw ClientRecoveryFailed(e)
             onNewClient()
-            attach(client)
+            try {
+                attach(client)
+            } catch (again: YorkieException) {
+                // Refused on a fresh client too: not a reachability problem, and not looped.
+                if (again.code == YorkieException.Code.ErrDocumentAlreadyAttached) {
+                    throw ClientRecoveryFailed(again)
+                }
+                throw again
+            }
         }
     }
 
@@ -206,7 +216,8 @@ class ChatClientHolder(
      * returns true when the document is detached and closed. Returns false when the document is
      * still attached, so the caller must not attach the key; it stays retained for the next try.
      * A retained document that is no longer attached (the client was deactivated meanwhile) or
-     * belongs to a replaced client is only closed. Call it after [awaitReleased], so that the release that retained it is over.
+     * belongs to a replaced client is only closed. Call it after [awaitReleased], so that the
+     * release that retained it is over.
      */
     suspend fun settle(key: String, detach: suspend (Document) -> Boolean): Boolean {
         val doc = synchronized(this) { retained[key] } ?: return true

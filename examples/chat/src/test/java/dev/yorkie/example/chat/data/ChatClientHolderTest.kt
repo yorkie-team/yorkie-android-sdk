@@ -283,7 +283,7 @@ class ChatClientHolderTest {
         val subject = recoveringHolder(Recorder())
         var attempts = 0
 
-        assertFailsWith<YorkieException> {
+        val failure = assertFailsWith<ClientRecoveryFailed> {
             subject.attachWithRecovery {
                 attempts++
                 throw refusal()
@@ -291,6 +291,10 @@ class ChatClientHolderTest {
         }
 
         assertEquals(2, attempts)
+        assertEquals(
+            YorkieException.Code.ErrDocumentAlreadyAttached,
+            (failure.cause as YorkieException).code,
+        )
     }
 
     @Test

@@ -82,6 +82,7 @@ const val RECOVERY_FAILED_MESSAGE =
     "The server still holds an earlier connection of this app and a new connection could not " +
         "be made. Check that the server is running, then try again."
 const val SWITCH_FAILED_MESSAGE = "Couldn't switch. Tap to try again."
+const val TOGGLE_FAILED_MESSAGE = "Couldn't change the connection. Try again."
 const val RECOVERY_SWITCH_FAILED_MESSAGE =
     "Couldn't open the channel on a new connection. Tap to try again."
 
@@ -124,6 +125,8 @@ data class ChatUiState(
     val offline: Boolean = false,
     val switching: Boolean = false,
     val switchFailed: Boolean = false,
+    /** Going offline or online failed; retried with the same button, not by reopening a channel. */
+    val toggleFailed: Boolean = false,
     /** The last failure was an orphan attachment that a new client could not get out of. */
     val recoveryFailed: Boolean = false,
     val pendingIds: Set<String> = emptySet(),
@@ -293,7 +296,8 @@ class ChatViewModel(
         if (old.getStatus() != ResourceStatus.Attached || !clientHolder.isOrphaned(old)) return
         workspaceJobs.forEach(Job::cancel)
         workspaceJobs.clear()
-        val presence = _state.value.me.copy(typing = false)
+        // The open channel, not `me`: the put that announced it may not be read back yet.
+        val presence = _state.value.let { it.me.copy(channelId = it.openId, typing = false) }
         old.close() // local only: the old client is stopped
         workspace = Document(prefix)
         workspaceGate = AttachGate()
@@ -499,6 +503,7 @@ class ChatViewModel(
                 channelReady = false,
                 switching = true,
                 switchFailed = false,
+                toggleFailed = false,
                 recoveryFailed = false,
                 messages = emptyList(),
                 threadId = null,
@@ -819,7 +824,7 @@ class ChatViewModel(
         val ch = channelDoc ?: return
         val s = _state.value
         if (s.switching || !s.channelReady) return
-        _state.update { it.copy(switching = true, switchFailed = false) }
+        _state.update { it.copy(switching = true, toggleFailed = false) }
         viewModelScope.launch {
             if (!s.offline) goOffline(ch) else goOnline(ch)
             _state.update { it.copy(switching = false) }
@@ -846,7 +851,7 @@ class ChatViewModel(
         } catch (e: Exception) {
             Timber.w("Could not go offline: %s", e::class.java.simpleName)
             offlineFlag = false
-            _state.update { it.copy(switchFailed = true) }
+            _state.update { it.copy(toggleFailed = true) }
             runCatching { client.changeSyncMode(ch, Client.SyncMode.Realtime) }
             runCatching { client.changeSyncMode(workspace, Client.SyncMode.Realtime) }
         }
@@ -860,7 +865,7 @@ class ChatViewModel(
         } catch (e: Exception) {
             // Stay offline as a whole rather than half online.
             Timber.w("Could not go online: %s", e::class.java.simpleName)
-            _state.update { it.copy(switchFailed = true) }
+            _state.update { it.copy(toggleFailed = true) }
             runCatching { client.changeSyncMode(ch, Client.SyncMode.Manual) }
             runCatching { client.changeSyncMode(workspace, Client.SyncMode.Manual) }
             return

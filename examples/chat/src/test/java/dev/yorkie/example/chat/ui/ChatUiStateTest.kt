@@ -17,10 +17,13 @@
 package dev.yorkie.example.chat.ui
 
 import dev.yorkie.example.chat.data.ChannelInfo
+import dev.yorkie.example.chat.data.Message
+import dev.yorkie.example.chat.data.Reply
 import dev.yorkie.example.chat.data.makeUser
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -31,11 +34,21 @@ class ChatUiStateTest {
     private fun state(
         channels: List<ChannelInfo> = listOf(general, design),
         openId: String = "general",
+        messages: List<Message> = emptyList(),
+        threadId: String? = null,
     ) = ChatUiState(
         channels = channels,
         me = makeUser(),
         openId = openId,
         channelReady = true,
+        messages = messages,
+        threadId = threadId,
+    )
+
+    private fun message(id: String) = Message(
+        Reply(id, "u", "n", "#000", id, ""),
+        reactions = emptyMap(),
+        replies = emptyList(),
     )
 
     @Test
@@ -66,6 +79,16 @@ class ChatUiStateTest {
         // Going online while still switching: nothing yet; once the switch clears, it moves.
         assertNull(reconcileFor(removed, switching = true, offline = false))
         assertEquals("design", reconcileFor(removed, switching = false, offline = false))
+    }
+
+    @Test
+    fun test_a_trimmed_parent_keeps_the_thread_open_with_no_parent() {
+        val parent = message("m1")
+        val open = state(messages = listOf(parent), threadId = "m1")
+        assertNotNull(open.thread)
+        val trimmed = open.copy(messages = listOf(message("m2")))
+        assertEquals("m1", trimmed.threadId)
+        assertNull(trimmed.thread)
     }
 
     private fun reconcileFor(

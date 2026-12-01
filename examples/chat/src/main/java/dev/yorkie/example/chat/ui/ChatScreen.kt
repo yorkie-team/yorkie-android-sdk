@@ -155,7 +155,6 @@ private fun ChatBody(
 ) {
     val here = state.people.filter { it.channelId == state.openId }
     val typers = here.filter { it.typing && it.userId != state.me.userId }
-    val thread = state.messages.find { it.id == state.threadId }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding()) {
@@ -178,13 +177,15 @@ private fun ChatBody(
                 onSend = viewModel::send,
             )
         }
-        if (thread != null) {
+        if (state.threadId != null) {
+            // Stays open when the parent was trimmed, so the draft and the error remain visible.
             ThreadSheet(
-                message = thread,
+                message = state.thread,
+                canReply = state.canWrite && state.thread != null,
                 me = state.me,
                 pendingIds = state.pendingIds,
                 onClose = { viewModel.openThread(null) },
-                onSendReply = { text -> viewModel.sendReply(thread.id, text) },
+                onSendReply = { text -> viewModel.sendReply(state.threadId, text) },
                 onDraftChanged = viewModel::onDraftChanged,
                 onBlur = viewModel::onComposerBlur,
             )
@@ -462,6 +463,7 @@ private fun Composer(
     onDraftChanged: (String) -> Unit,
     onBlur: () -> Unit,
     onSend: suspend (String) -> Boolean,
+    readOnlyWhenDisabled: Boolean = false,
 ) {
     var text by rememberSaveable { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
@@ -487,7 +489,9 @@ private fun Composer(
                 failed = false
                 onDraftChanged(it)
             },
-            enabled = enabled && !sending,
+            // A draft that cannot be sent any more stays selectable, so it can be copied out.
+            enabled = (enabled || readOnlyWhenDisabled) && !sending,
+            readOnly = !enabled && readOnlyWhenDisabled,
             placeholder = { Text(placeholder) },
             maxLines = MAX_LINES,
             modifier = Modifier.weight(1f).onFocusChanged { if (!it.isFocused) onBlur() },
@@ -519,7 +523,8 @@ private fun Composer(
 /** A thread over the message column: the parent message on top and a reply box. */
 @Composable
 private fun ThreadSheet(
-    message: Message,
+    message: Message?,
+    canReply: Boolean,
     me: ChatPresence,
     pendingIds: Set<String>,
     onClose: () -> Unit,
@@ -537,6 +542,17 @@ private fun ThreadSheet(
         }
         Divider(color = Gray300)
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            if (message == null) {
+                item {
+                    Text(
+                        "This message is no longer available. A reply you were writing stays " +
+                            "below so you can copy it.",
+                        color = Danger,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+                return@LazyColumn
+            }
             item {
                 Row(Modifier.padding(16.dp).background(Gray200).padding(8.dp)) {
                     Avatar(message.reply.name, message.reply.color)
@@ -556,7 +572,8 @@ private fun ThreadSheet(
         }
         Composer(
             placeholder = "Reply as ${me.name}",
-            enabled = true,
+            enabled = canReply,
+            readOnlyWhenDisabled = true,
             onDraftChanged = onDraftChanged,
             onBlur = onBlur,
             onSend = onSendReply,

@@ -3098,7 +3098,8 @@ public class Client(
         // Best effort: the server has already registered this attach, so a failed repair must not
         // turn it into a failure; the outcome is then the old one, no own presence. The update
         // reports an updater failure as a failed result, and throws a YorkieException (for example
-        // ErrDocumentRemoved) when the document refuses it; both are logged and tolerated.
+        // ErrDocumentRemoved) when the document refuses it; both, and any other exception, are
+        // logged and tolerated.
         try {
             val result = document.updateAsync(skipHistory = true) { _, presence ->
                 presence.put(initialPresence)
@@ -3108,7 +3109,7 @@ public class Client(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: YorkieException) {
+        } catch (e: Exception) {
             logError("AD", "could not restore the own presence of ${document.getKey()}", e)
         }
     }

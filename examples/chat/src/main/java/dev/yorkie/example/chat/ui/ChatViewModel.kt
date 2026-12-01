@@ -68,7 +68,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import timber.log.Timber
-import dev.yorkie.document.json.JsonObject as DocJsonObject
 
 enum class ConnectionStatus { Connecting, Connected, Offline, Error }
 
@@ -130,6 +129,8 @@ class ChatViewModel(
             workspaceJobs.forEach(Job::cancel)
             workspaceJobs.clear()
             val doc = workspace
+            // Captured: a reclaim may replace the fields while an attach below is still running.
+            val gate = workspaceGate
             workspaceJobs += viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 doc.presences.collect { guarded("presence") { onPresences() } }
             }
@@ -140,7 +141,7 @@ class ChatViewModel(
             // A screen that was left a moment ago may still be detaching these keys.
             awaitReleases()
             if (cleared) return
-            // A detach of this key that failed earlier is retried; the key is not free until it works.
+            // A failed detach of this key is retried; the key is not free until it works.
             check(clientHolder.settle(prefix, ::detach)) { "the workspace is still attached" }
             var failure: Exception? = null
             // The attach cannot be cancelled, and when the screen is cleared meanwhile this
@@ -148,11 +149,11 @@ class ChatViewModel(
             // after it returns, the cancellation would throw before anything could release.
             withContext(NonCancellable) {
                 val tracking = clientHolder.trackAttach()
-                workspaceGate.begin()
+                gate.begin()
                 try {
                     attachWithRetry(tracking) {
                         client.attachDocument(
-                            document = workspace,
+                            document = doc,
                             initialPresence = presenceMapOf(initialUser),
                             initialRoot = workspaceInitialRoot(),
                         ).await().getOrThrow()
@@ -161,7 +162,7 @@ class ChatViewModel(
                     failure = e
                 } finally {
                     // Attached: detach it. Failed: it never attached, so it is only closed.
-                    if (workspaceGate.end()) release(workspace)
+                    if (gate.end()) release(doc)
                     tracking.complete()
                 }
             }
@@ -384,6 +385,8 @@ class ChatViewModel(
         channelJob?.cancel()
         channelJob = null
         var doc: Document? = null
+        var reusedDoc: Document? = null
+        val gate = channelGate // captured: a reclaim may replace the field mid-attach
         try {
             // Tracked, so a screen that takes over meanwhile waits for this detach too. Not
             // cancellable: a hand-over cancels this screen's jobs, but the detach RPC goes on,
@@ -398,6 +401,7 @@ class ChatViewModel(
             if (cleared) return
             val key = channelKey(prefix, channelId)
             val reused = kept.remove(key)
+            reusedDoc = reused
             if (reused == null) {
                 check(clientHolder.settle(key, ::detach)) { "the channel is still attached" }
             }
@@ -409,13 +413,13 @@ class ChatViewModel(
             }
             withContext(NonCancellable) {
                 val tracking = clientHolder.trackAttach()
-                channelGate.begin()
+                gate.begin()
                 try {
                     openOrResume(reused, opening, key, channelId, tracking)
                 } finally {
                     // See `connect`: released here because the cancellation of a cleared screen
                     // would throw as this block returns.
-                    if (channelGate.end()) release(opening)
+                    if (gate.end()) release(opening)
                     tracking.complete()
                 }
             }
@@ -434,8 +438,9 @@ class ChatViewModel(
             // a channel again (`switchFailed`). The new one either never attached (close it) or
             // did, and failed afterwards (the SDK registers it before `initialRoot` runs, for
             // example over the size limit): then it is detached, or retained until that works,
-            // never forgotten. A cleared screen's gate has released it already.
-            if (doc != null && !cleared) {
+            // never forgotten. A cleared screen's gate has released it already, and a reused
+            // kept document is owned by `kept` again (see `openOrResume`), never also released.
+            if (doc != null && !cleared && doc !== reusedDoc) {
                 if (doc.getStatus() == ResourceStatus.Attached) release(doc) else doc.close()
             }
             _state.update { it.copy(switching = false, switchFailed = true) }
@@ -533,8 +538,9 @@ class ChatViewModel(
 
     /**
      * Releases [doc] from outside the screen's lifetime: detaches it if it is attached, else only
-     * closes it (it never attached). A detach that fails leaves the document with the holder. Never called for a document whose attach is still running;
-     * that attach releases its own document (see [AttachGate]).
+     * closes it (it never attached). A detach that fails leaves the document with the holder.
+     * Never called for a document whose attach is still running; that attach releases its own
+     * document (see [AttachGate]).
      */
     private fun release(doc: Document) {
         clientHolder.release {
@@ -592,7 +598,10 @@ class ChatViewModel(
      * document refused (a channel at its size limit) or that found nothing to write to (a reply
      * whose parent was trimmed) is false. It does not wait for the server, so offline writes work.
      */
-    private suspend fun writeLocal(doc: Document, write: (DocJsonObject) -> Boolean): Boolean {
+    private suspend fun writeLocal(
+        doc: Document,
+        write: (dev.yorkie.document.json.JsonObject) -> Boolean,
+    ): Boolean {
         var applied = false
         return try {
             val result = doc.updateAsync { root, _ -> applied = write(root) }.await()
@@ -621,6 +630,8 @@ class ChatViewModel(
             replies = emptyList(),
         )
         if (!writeLocal(doc) { addMessage(it, message) }) return false
+        // Handed over, cleared or switched meanwhile: the draft stays, no pending mark is left.
+        if (cleared || channelDoc !== doc) return false
         onWrite(id)
         onComposerBlur()
         return true
@@ -635,6 +646,7 @@ class ChatViewModel(
         val id = newId()
         val reply = Reply(id, me.userId, me.name, me.color, clean, isoTime(Date()))
         if (!writeLocal(doc) { addReply(it, messageId, reply) }) return false
+        if (cleared || channelDoc !== doc) return false
         onWrite(id)
         return true
     }
@@ -735,31 +747,29 @@ class ChatViewModel(
     /**
      * Called when the screen starts. A screen that another one took over from (a second chat
      * activity was started on top of this one) is stopped but not cleared, so Back can resume it
-     * with this ViewModel: it then takes the client's documents back, waits for the other screen's
-     * releases, and connects again from scratch. Does nothing for a screen that was never handed
+     * with this ViewModel: it then takes the client's documents back and connects again from
+     * scratch (after the other screen's releases). Does nothing for a screen that was never handed
      * over, which includes a rotation (the ViewModel survives it untouched).
      */
     fun reclaimIfHandedOver() {
         if (!handedOver || destroyed) return
         handedOver = false
         clientHolder.takeOver(this)
-        viewModelScope.launch {
-            // Everything stays inert (`cleared`) until the attaches and releases of the screen
-            // that had taken over, and this one's own earlier ones, are over.
-            awaitReleases()
-            released = false
-            cleared = false
-            workspace = Document(prefix)
-            channelDoc = null
-            workspaceGate = AttachGate()
-            channelGate = AttachGate()
-            typing = false
-            offlineFlag = false
-            identity = initialUser.name to initialUser.color
-            lastPut = null
-            _state.value = ChatUiState(me = initialUser, openId = initialUser.channelId)
-            connect()
-        }
+        // Reset at once, so a screen that takes over again meanwhile runs `releaseAll` normally
+        // and cancels the connect below. `connect` itself waits for the other screen's releases.
+        // Changes written offline and not yet pushed are dropped: their document was released.
+        released = false
+        cleared = false
+        workspace = Document(prefix)
+        channelDoc = null
+        workspaceGate = AttachGate()
+        channelGate = AttachGate()
+        typing = false
+        offlineFlag = false
+        identity = initialUser.name to initialUser.color
+        lastPut = null
+        _state.value = ChatUiState(me = initialUser, openId = initialUser.channelId)
+        viewModelScope.launch { connect() }
     }
 
     override fun onCleared() {

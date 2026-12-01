@@ -490,7 +490,7 @@ private fun Composer(
                 failed = false
                 onDraftChanged(it)
             },
-            enabled = enabled,
+            enabled = enabled && !sending,
             placeholder = { Text(placeholder) },
             maxLines = MAX_LINES,
             modifier = Modifier.weight(1f).onFocusChanged { if (!it.isFocused) onBlur() },

@@ -2584,6 +2584,7 @@ public class Client(
                     // side attachment (see the finally). Null until the response arrived.
                     var rpcClientId: String? = null
                     var attachedDocumentId: String? = null
+                    var attachedServerSeq = 0L
                     try {
                         // Actor-before-elements: setActor rewrites localChanges/changeID
                         // only, never root elements, so it must run before restoreFromBytes
@@ -2765,6 +2766,10 @@ public class Client(
                             if (refusal is ConnectException &&
                                 errorCodeOf(refusal) == ErrDocumentAlreadyAttached.codeString
                             ) {
+                                // Path (b): nothing is known about the stale attachment, so the
+                                // detach presents the initial checkpoint. Only servers that
+                                // report ErrDocumentAlreadyAttached get here; older ones answer a
+                                // duplicate attach with ErrClientNotFound, which this never sees.
                                 val staleDocumentId = staleAttachmentDocumentId(
                                     refusal,
                                     sentClientId,
@@ -2789,6 +2794,7 @@ public class Client(
                             }
                             val response = attachResult.getOrThrow()
                             attachedDocumentId = response.documentId
+                            attachedServerSeq = response.changePack.checkpoint.serverSeq
 
                             // A stale response must never mutate the document: stop BEFORE
                             // the size limit, schema rules and change pack are applied.
@@ -3074,6 +3080,9 @@ public class Client(
                                         orphanClientId,
                                         orphanId,
                                         ownsSession,
+                                        // Path (a): the response told where the server's
+                                        // copy stands, so it need not rebuild from seq 1.
+                                        attachedServerSeq,
                                     )
                                 }
                             }
@@ -3101,9 +3110,19 @@ public class Client(
         knownDocumentId: String,
     ): String? {
         val match = ALREADY_ATTACHED_MESSAGE.find(refusal.message.orEmpty())
-            ?: return knownDocumentId.takeIf { it.isNotEmpty() }
+        if (match == null) {
+            val known = knownDocumentId.takeIf { it.isNotEmpty() }
+            if (known == null) {
+                logDebug("AD", "already-attached refusal names no document id; not recovering")
+            }
+            return known
+        }
         val (documentId, owner) = match.destructured
-        return documentId.takeIf { owner == clientId }
+        if (owner != clientId) {
+            logDebug("AD", "already-attached refusal names another client; not recovering")
+            return null
+        }
+        return documentId
     }
 
     /**
@@ -3112,12 +3131,18 @@ public class Client(
      * Returns true when the server no longer holds it (detached, or already not attached).
      * Never throws except for cancellation, never deactivates the client, and is skipped when
      * the session it belongs to is gone (deactivating a session detached everything it held).
+     *
+     * Bounded by [ORPHAN_DETACH_TIMEOUT_MS]. A detach that times out is abandoned, not undone: the
+     * server may still process it later and detach a fresh attach of the same key. That race is
+     * accepted (the alternative is holding the key, and the caller, on an unresponsive server).
+     * [serverSeq] is the checkpoint the attach response reported, or 0 when it is unknown.
      */
     private suspend fun detachUnregisteredAttachment(
         documentKey: String,
         clientId: String,
         documentId: String,
         ownsSession: () -> Boolean,
+        serverSeq: Long = 0L,
     ): Boolean {
         if (!ownsSession()) {
             return false
@@ -3131,7 +3156,7 @@ public class Client(
                         removeIfNotAttached = false
                         changePack = ChangePack(
                             documentKey = documentKey,
-                            checkPoint = CheckPoint.InitialCheckPoint,
+                            checkPoint = CheckPoint(serverSeq, 0u),
                             changes = emptyList(),
                             snapshot = null,
                             isRemoved = false,
@@ -4739,7 +4764,7 @@ public class Client(
 
         // The server's already-attached refusal: `try attaching <documentId> to <clientId>: ...`.
         private val ALREADY_ATTACHED_MESSAGE =
-            Regex("try attaching ([0-9a-fA-F]{24}) to ([0-9a-fA-F]{24})")
+            Regex("try attaching ([0-9a-fA-F]+) to ([0-9a-fA-F]+)")
 
         private const val BROADCAST_MAX_BACK_OFF = 20_000L
         private const val BROADCAST_INITIAL_RETRY_INTERVAL = 1_000

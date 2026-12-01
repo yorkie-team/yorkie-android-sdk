@@ -8,6 +8,7 @@ import dev.yorkie.api.v1.AttachDocumentResponse
 import dev.yorkie.api.v1.DetachDocumentRequest
 import dev.yorkie.api.v1.attachDocumentResponse
 import dev.yorkie.api.v1.changePack
+import dev.yorkie.api.v1.checkpoint
 import dev.yorkie.core.MockYorkieService.Companion.TEST_ACTOR_ID
 import dev.yorkie.document.Document
 import dev.yorkie.util.YorkieException
@@ -70,6 +71,12 @@ class OrphanAttachTest {
         /** Makes the detach RPC fail with a transport error while true. */
         var failDetach = false
 
+        /** Keeps refusing the key even after a detach, to prove the retry is not repeated. */
+        var refuseAlways = false
+
+        /** Replaces the attach response's change pack, e.g. with one the client cannot apply. */
+        var responsePack: dev.yorkie.api.v1.ChangePack? = null
+
         /** The message the server puts in the already-attached refusal. */
         var refusalMessage: (String) -> String = { docId ->
             "try attaching $docId to $TEST_ACTOR_ID: document already attached"
@@ -79,7 +86,7 @@ class OrphanAttachTest {
             service.attachDocumentHook = hook@{ request ->
                 val key = request.changePack.documentKey
                 attachCalls += key
-                if (key in attached) {
+                if (key in attached || refuseAlways) {
                     return@hook alreadyAttached(refusalMessage(DOC_ID))
                 }
                 attached += key
@@ -87,7 +94,10 @@ class OrphanAttachTest {
                 ResponseMessage.Success(
                     attachDocumentResponse {
                         documentId = DOC_ID
-                        changePack = changePack { documentKey = key }
+                        changePack = responsePack ?: changePack {
+                            documentKey = key
+                            checkpoint = checkpoint { serverSeq = SERVER_SEQ }
+                        }
                     },
                     emptyMap(),
                     emptyMap(),
@@ -149,6 +159,7 @@ class OrphanAttachTest {
                 assertEquals(TEST_ACTOR_ID, detach.clientId)
                 assertFalse(detach.removeIfNotAttached)
                 assertEquals(0, detach.changePack.changesCount, "no presence clear, no changes")
+                assertEquals(0L, detach.changePack.checkpoint.serverSeq, "nothing known")
                 assertEquals(
                     listOf(KEY, KEY, KEY),
                     server.attachCalls,
@@ -180,10 +191,55 @@ class OrphanAttachTest {
                 assertFalse(client.has(KEY))
                 assertEquals(1, server.detachRequests.size, "orphan was detached")
                 assertEquals(DOC_ID, server.detachRequests.single().documentId)
+                assertEquals(
+                    SERVER_SEQ,
+                    server.detachRequests.single().changePack.checkpoint.serverSeq,
+                    "the response's checkpoint, not a rebuild from seq 1",
+                )
                 assertFalse(server.detachRequests.single().removeIfNotAttached)
                 assertFalse(KEY in server.attached, "the server forgot the attachment")
             }
         }
+
+    @Test
+    fun `a second refusal after a detach is surfaced, not retried`() = runTest {
+        runBlocking {
+            client.activateAsync().await()
+            server.install()
+            server.afterRecord = { lostResponse() }
+            assertTrue(client.attachDocument(Document(KEY)).await().isFailure)
+            server.afterRecord = null
+            server.refuseAlways = true
+
+            val result = client.attachDocument(Document(KEY)).await()
+
+            assertTrue(result.isFailure)
+            assertIs<ConnectException>(result.exceptionOrNull())
+            assertEquals(3, server.attachCalls.size, "lost, refused, retried once")
+            assertEquals(1, server.detachRequests.size)
+            assertTrue(client.isActive)
+        }
+    }
+
+    @Test
+    fun `an unusable attach response detaches the attachment once`() = runTest {
+        runBlocking {
+            client.activateAsync().await()
+            server.install()
+            server.responsePack = changePack {
+                documentKey = KEY
+                snapshot = com.google.protobuf.ByteString.copyFromUtf8("not a snapshot")
+            }
+
+            val result = client.attachDocument(Document(KEY)).await()
+
+            assertTrue(result.isFailure, "the unusable response fails the attach")
+            assertFalse(client.has(KEY))
+            assertEquals(1, server.detachRequests.size)
+            assertEquals(DOC_ID, server.detachRequests.single().documentId)
+            assertFalse(KEY in server.attached)
+        }
+    }
 
     @Test
     fun `an unparseable refusal is surfaced once without a detach or a retry`() = runTest {
@@ -292,5 +348,6 @@ class OrphanAttachTest {
     companion object {
         private const val KEY = "orphan-attach-key"
         private const val DOC_ID = "aaaaaaaaaaaaaaaaaaaaaaaa"
+        private const val SERVER_SEQ = 7L
     }
 }

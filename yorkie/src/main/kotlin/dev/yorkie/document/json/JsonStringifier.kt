@@ -41,24 +41,26 @@ internal object JsonStringifier {
             }
 
             is CrdtArray -> {
+                // Single pass: the separator goes before every element but the first, so the
+                // container is iterated once (the iterator copies its elements).
                 buffer.append("[")
+                var first = true
                 forEach {
+                    if (!first) buffer.append(",")
+                    first = false
                     it.toJsonStringInternal(buffer)
-                    if (it != last()) {
-                        buffer.append(",")
-                    }
                 }
                 buffer.append("]")
             }
 
             is CrdtObject -> {
                 buffer.append("{")
+                var first = true
                 forEach { (key, value) ->
+                    if (!first) buffer.append(",")
+                    first = false
                     buffer.append(""""${escapeString(key)}":""")
                     value.toJsonStringInternal(buffer)
-                    if (key != last().first) {
-                        buffer.append(",")
-                    }
                 }
                 buffer.append("}")
             }

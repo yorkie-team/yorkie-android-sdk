@@ -107,6 +107,25 @@ public open class YorkieException(
         // already attached (or being attached) to this client.
         ErrAlreadyAttached("ErrAlreadyAttached"),
 
+        /**
+         * ErrDocumentAlreadyAttached is returned by the server when the client already
+         * holds an attachment of the document key.
+         *
+         * After an attach response is lost, the server may still hold the attachment, and
+         * a later attach of the same key by the same client is refused with this code
+         * until the client is deactivated (yorkie-team/yorkie-js-sdk#1569).
+         * [dev.yorkie.core.Client.attachDocument] maps the server's refusal to a
+         * [YorkieException] with this code, so it returns `Result.failure(YorkieException)`.
+         *
+         * The SDK does not detach automatically to recover: a detach can remove the
+         * document when the project has `RemoveOnDetach` and no other client has it
+         * attached, and it resets the checkpoint, so a retried attach would push the
+         * pending changes a second time. Deactivating the client goes through the same
+         * detach path on the server, so it has the same risks. Recovering safely needs
+         * server support.
+         */
+        ErrDocumentAlreadyAttached("ErrDocumentAlreadyAttached"),
+
         // ErrDocumentSizeExceedsLimit is returned when the document size exceeds the limit.
         ErrDocumentSizeExceedsLimit("ErrDocumentSizeExceedsLimit"),
 

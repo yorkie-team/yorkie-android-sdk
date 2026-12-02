@@ -1,6 +1,7 @@
 package dev.yorkie.document.crdt
 
 import dev.yorkie.document.json.JsonTree
+import dev.yorkie.document.json.escapeString
 import dev.yorkie.util.DocSize
 import dev.yorkie.util.IndexTreeNode.Companion.DEFAULT_TEXT_TYPE
 
@@ -27,7 +28,7 @@ data class TreeElementNode(
 
     override fun toString(): String {
         val ssb = StringBuilder(
-            """{"type":"$type","children":[${
+            """{"type":"${escapeString(type)}","children":[${
                 childNodes.joinToString(",")
             }]""",
         )
@@ -37,7 +38,7 @@ data class TreeElementNode(
             ssb.append(
                 """"attributes":{${
                     attributes.entries.joinToString(",") { (key, value) ->
-                        """"$key":"$value""""
+                        """"${escapeString(key)}":"${escapeString(value)}""""
                     }
                 }}""",
             )
@@ -54,7 +55,7 @@ internal value class TreeTextNode(override val value: String = "") : TreeNode, J
         get() = DEFAULT_TEXT_TYPE
 
     override fun toString(): String {
-        return """{"type":"$type","value":"$value"}"""
+        return """{"type":"$type","value":"${escapeString(value)}"}"""
     }
 }
 

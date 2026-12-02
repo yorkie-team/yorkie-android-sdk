@@ -3,7 +3,6 @@ package dev.yorkie.example.scheduler.ui.scheduler
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.google.gson.Gson
 import dev.yorkie.core.Client
 import dev.yorkie.document.Document
 import dev.yorkie.document.json.JsonArray
@@ -48,8 +47,6 @@ class SchedulerViewModel(
         "Ivan", "Justin", "Matilda", "Oscar", "Steve", "Victor", "Zoe",
     )
 
-    private val gson = Gson()
-
     init {
         viewModelScope.launch {
             connectAndAttachDocument()
@@ -77,7 +74,7 @@ class SchedulerViewModel(
             launch {
                 document.presences.collect { presences ->
                     val peerNames = presences.mapNotNull { (_, presence) ->
-                        gson.fromJson(presence["userName"], String::class.java)
+                        presence["userName"]
                     }
                     _state.value = _state.value.copy(peers = peerNames)
                 }
@@ -103,7 +100,7 @@ class SchedulerViewModel(
 
             val attachDocumentResult = client.attachDocument(
                 document,
-                initialPresence = mapOf("userName" to "\"${randomPeers.random()}\""),
+                initialPresence = mapOf("userName" to randomPeers.random()),
             ).await()
             if (!attachDocumentResult.isSuccess) {
                 _state.value = _state.value.copy(

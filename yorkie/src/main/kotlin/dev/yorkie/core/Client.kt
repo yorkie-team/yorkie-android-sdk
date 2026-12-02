@@ -87,6 +87,7 @@ import dev.yorkie.util.createSingleThreadDispatcher
 import dev.yorkie.util.errorCodeOf
 import dev.yorkie.util.errorMetadataOf
 import dev.yorkie.util.handleConnectException
+import dev.yorkie.util.toYorkieAttachFailure
 import java.io.Closeable
 import java.io.InterruptedIOException
 import java.util.Collections
@@ -910,15 +911,18 @@ public class Client(
 
     /**
      * The post-sync persist decision, run after [Document.applyChangePack]/
-     * [Document.acknowledgePushedChanges] under the document's mutex (JS `client.ts`'s sync-site
-     * persist). [movedRoot] is true only when the response's remote state (changes or a snapshot)
-     * was actually applied to the root this sync -- a dropped push-only/sync-off pack never moves
-     * it, even though it carried changes or a snapshot (#1401, `bed81143`). A moved root rewrites
-     * the base, because the append log holds only LOCAL changes — writing meta alone
+     * [Document.acknowledgePushedChanges] (JS `client.ts`'s sync-site persist; the deferred
+     * decision itself does NOT hold the document's mutex). [movedRoot] is true only when the
+     * response's remote state (changes or a snapshot) was actually applied to the root this sync
+     * -- a dropped push-only/sync-off pack never moves it, even though it carried changes or a
+     * snapshot (#1401, `bed81143`). A moved root rewrites the base,
+     * because the append log holds only LOCAL changes — writing meta alone
      * would advance the persisted `serverSeq` past a root the store never received. A poisoned
      * pure ack repairs the same way: the append's repair-on-next-edit path cannot cover a
-     * client with nothing left to edit. A healthy pure ack (including a dropped pack's ack)
-     * writes meta only, leaving the snapshot and the log untouched.
+     * client with nothing left to edit. A pure ack while the root holds remote changes the
+     * stored base lacks (a pack held partway: the checkpoint follows root change by change, see
+     * [Document.metaToBytesUnlessRootAheadOfBase]) repairs too. A healthy pure ack (including a
+     * dropped pack's ack) writes meta only, leaving the snapshot and the log untouched.
      *
      * The pure-ack branch cannot decide from what [append] leaves synchronously behind: [append]
      * chains its write via [enqueueWrite] and returns before the write lands (JS persists
@@ -968,8 +972,17 @@ public class Client(
             val ackedPastLog = document.checkPoint.clientSeq > caughtUp.lastAppendedClientSeq
             if (caughtUp.poisoned || ackedPastLog) {
                 persistBaseOrPoison(key, document)
+                return@enqueueDecision
+            }
+            // A pack held partway leaves the checkpoint past changes the stored base never
+            // received (the checkpoint follows root change by change). The flag read and the
+            // meta serialization are ONE document operation: a held pack applied between two
+            // separate reads could move the checkpoint ahead of the base unseen.
+            val meta = document.metaToBytesUnlessRootAheadOfBase()
+            if (meta == null) {
+                persistBaseOrPoison(key, document)
             } else {
-                saveMetaToStore(key, document.metaToBytes())
+                saveMetaToStore(key, meta)
             }
         }
     }
@@ -2457,6 +2470,13 @@ public class Client(
      * pushed and presence updates from [Document.updateAsync] are dropped.
      * Honored on first attach only; the server persists the value and
      * returns it on subsequent attaches.
+     *
+     * If the attach response is lost, the server may still hold the attachment, and a later
+     * attach of the same key by this client fails with
+     * `Result.failure(YorkieException)` whose code is
+     * [YorkieException.Code.ErrDocumentAlreadyAttached] until the client is deactivated. The
+     * SDK does not detach automatically: a detach can remove the document under the project's
+     * `RemoveOnDetach` and can duplicate pending changes.
      */
     public fun attachDocument(
         document: Document,
@@ -2770,6 +2790,8 @@ public class Client(
                                     document.setDisableGC(disableGC)
                                     document.setDisablePresence(response.disablePresence)
                                     document.applyChangePack(pack)
+                                    // Reset above: a fresh document that was never seeded.
+                                    restoreOwnPresence(document, initialPresence, disablePresence)
                                     document.setDocId(response.documentId)
                                     return response
                                 }
@@ -2779,6 +2801,12 @@ public class Client(
                             document.setDisableGC(disableGC)
                             document.setDisablePresence(response.disablePresence)
                             document.applyChangePack(pack)
+                            // A restored document keeps whatever presence it was saved with and
+                            // is not seeded (see (3)), so it is not repaired either: the repair
+                            // would append a local change to the replayed log.
+                            if (!restored) {
+                                restoreOwnPresence(document, initialPresence, disablePresence)
+                            }
                             document.setDocId(response.documentId)
                             return response
                         }
@@ -2985,8 +3013,12 @@ public class Client(
                             }
                         }
                         // attach is a one-shot call site -- surface the injector's own
-                        // error, not connect-kotlin's wrapper.
-                        return@async Result.failure(e.unwrapInjectorError())
+                        // error, not connect-kotlin's wrapper. A server refusal that carries
+                        // ErrDocumentAlreadyAttached becomes a YorkieException, so apps can
+                        // match it without depending on connect-kotlin.
+                        return@async Result.failure(
+                            e.unwrapInjectorError().toYorkieAttachFailure(),
+                        )
                     } finally {
                         // Pre-registration failure (including a cancellation rethrown by
                         // ensureActive above): no Attachment exists to own the lease, so
@@ -3035,6 +3067,51 @@ public class Client(
             keepalive = keepalive,
             skipPresenceClear = false,
         )
+    }
+
+    /**
+     * Puts [initialPresence] again when the attach response left the document without its own
+     * presence. A new document of a key this client attached before reuses the client's actor, so
+     * the response carries that actor's earlier changes, among them the presence Clear its
+     * detach minted. Applied after the presence seed, that Clear removes it, and the seed was
+     * already acknowledged, so nothing would put it back: `myPresence` stays empty for the
+     * whole session although the server holds the presence (yorkie-js-sdk 0.7.29 behaves the
+     * same, its `getMyPresence()` is `{}` then). The put is pushed by the next sync. Not done for a
+     * document restored from the store (it was not seeded either), unless it was purged and
+     * re-anchored.
+     */
+    private suspend fun restoreOwnPresence(
+        document: Document,
+        initialPresence: P,
+        disablePresence: Boolean,
+    ) {
+        // The attach asked to opt out of presence: the seed was skipped on purpose, so there is
+        // nothing to restore, even if the server kept an earlier attach's `disable_presence`
+        // (false) and answers with it. `isPresenceDisabled` is that server answer, already
+        // applied to the document.
+        if (disablePresence ||
+            document.isPresenceDisabled() ||
+            document.allPresences.value[document.changeID.actor] != null
+        ) {
+            return
+        }
+        // Best effort: the server has already registered this attach, so a failed repair must not
+        // turn it into a failure; the outcome is then the old one, no own presence. The update
+        // reports an updater failure as a failed result, and throws a YorkieException (for example
+        // ErrDocumentRemoved) when the document refuses it; both, and any other exception, are
+        // logged and tolerated.
+        try {
+            val result = document.updateAsync(skipHistory = true) { _, presence ->
+                presence.put(initialPresence)
+            }.await()
+            result.exceptionOrNull()?.let {
+                logError("AD", "could not restore the own presence of ${document.getKey()}", it)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logError("AD", "could not restore the own presence of ${document.getKey()}", e)
+        }
     }
 
     /**

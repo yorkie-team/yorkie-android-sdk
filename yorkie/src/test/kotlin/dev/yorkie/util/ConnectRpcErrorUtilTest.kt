@@ -8,6 +8,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertSame
 import kotlinx.coroutines.test.runTest
 
 class ConnectRpcErrorUtilTest {
@@ -213,5 +214,38 @@ class ConnectRpcErrorUtilTest {
                 unpackedDetails(ErrorInfo::class)
             } returns listOf(errorInfo)
         }
+    }
+
+    private fun serverError(yorkieCode: String?, text: String = "boom") =
+        mockk<ConnectException>(relaxed = true) {
+            every { code } returns Code.FAILED_PRECONDITION
+            every { message } returns text
+            every { unpackedDetails(ErrorInfo::class) } returns
+                if (yorkieCode == null) {
+                    emptyList()
+                } else {
+                    listOf(ErrorInfo.newBuilder().putMetadata("code", yorkieCode).build())
+                }
+        }
+
+    @Test
+    fun `attach failure with ErrDocumentAlreadyAttached becomes a YorkieException`() {
+        val mapped = serverError("ErrDocumentAlreadyAttached", "already attached")
+            .toYorkieAttachFailure()
+
+        assertEquals(
+            YorkieException(YorkieException.Code.ErrDocumentAlreadyAttached, "already attached"),
+            mapped,
+        )
+    }
+
+    @Test
+    fun `attach failure with another code or none stays as it is`() {
+        val other = serverError("ErrClientNotActivated")
+        assertSame(other, other.toYorkieAttachFailure())
+        val bare = serverError(null)
+        assertSame(bare, bare.toYorkieAttachFailure())
+        val plain = IllegalStateException("x")
+        assertSame(plain, plain.toYorkieAttachFailure())
     }
 }

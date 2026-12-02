@@ -23,6 +23,15 @@ class YorkieExceptionCompatTest {
     // --- plain YorkieException: data-class-equivalent surface ---
 
     @Test
+    fun `ErrDocumentAlreadyAttached maps from the server code string`() {
+        val code = YorkieException.Code.entries.firstOrNull {
+            it.codeString == "ErrDocumentAlreadyAttached"
+        }
+        assertEquals(YorkieException.Code.ErrDocumentAlreadyAttached, code)
+        assertNotEquals(YorkieException.Code.ErrAlreadyAttached, code)
+    }
+
+    @Test
     fun `two plain instances with the same code and message are equal`() {
         val a = YorkieException(YorkieException.Code.ErrInvalidArgument, "nope")
         val b = YorkieException(YorkieException.Code.ErrInvalidArgument, "nope")

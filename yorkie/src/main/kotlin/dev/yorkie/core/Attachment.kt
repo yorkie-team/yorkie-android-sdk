@@ -139,6 +139,31 @@ internal class Attachment<R : Attachable>(
     fun isWriteRejected(): Boolean = writeRejected
 
     /**
+     * `true` once the server refused this attachment's last push outright
+     * ([dev.yorkie.util.YorkieException.Code.ErrDocumentSizeExceedsLimit] or
+     * [dev.yorkie.util.YorkieException.Code.ErrChangeTooLarge]) on ANY path that pushed it: the
+     * sync loop, an explicit `Client.syncAsync(document)` or a Manual-mode document. A
+     * keepalive deactivate reads it to leave the document out of its flushing detaches, which
+     * the server would refuse the same way. Kept apart from [writeRejected] on purpose: that
+     * one PARKS the attachment in the sync loop and only the loop sets it; this one parks
+     * nothing, so a push refused off the loop does not change what the loop does with the
+     * document afterwards. Cleared by the next accepted push. Ported from yorkie-js-sdk
+     * `markPushRefused`/`isPushRefused`/`clearPushRefused` (`d906844c4`, #1572).
+     */
+    @Volatile
+    private var pushRefused: Boolean = false
+
+    fun markPushRefused() {
+        pushRefused = true
+    }
+
+    fun clearPushRefused() {
+        pushRefused = false
+    }
+
+    fun isPushRefused(): Boolean = pushRefused
+
+    /**
      * The [SessionLockHandle] leased for this attachment's document while a [Client.Options.docStore]
      * is configured, or null otherwise. Held for the attachment's lifetime and released exactly once
      * — from `Client.detachInternal`, the single teardown choke point — so a re-attach does not stack

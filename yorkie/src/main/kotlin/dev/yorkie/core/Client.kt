@@ -56,6 +56,7 @@ import dev.yorkie.document.RestoreResult
 import dev.yorkie.document.change.Change
 import dev.yorkie.document.json.JsonObject
 import dev.yorkie.document.presence.P
+import dev.yorkie.document.presence.PresenceChange
 import dev.yorkie.document.presence.PresenceInfo
 import dev.yorkie.document.presence.Presences.Companion.asPresences
 import dev.yorkie.document.toDroppedChange
@@ -1059,6 +1060,10 @@ public class Client(
             emptyMap()
         }
 
+    /** Bound on a keepalive deactivate's wait for its flushing detaches; tests shorten it. */
+    @VisibleForTesting
+    internal var keepaliveFlushTimeoutMs: Long = KEEPALIVE_FLUSH_TIMEOUT_MS
+
     @VisibleForTesting
     suspend fun authToken(shouldRefresh: Boolean): String? {
         return options.fetchAuthToken?.invoke(shouldRefresh)
@@ -1659,6 +1664,7 @@ public class Client(
                         // listener reacting to Synced never observes a still-parked
                         // attachment.
                         attachment.clearWriteRejected()
+                        attachment.clearPushRefused()
                         attachment.pushDenied = false
                         attachment.resource.publish(
                             event = SyncStatusChanged.Synced,
@@ -1817,6 +1823,17 @@ public class Client(
                 }
 
                 if (resource is Document) {
+                    // Recorded BEFORE any event so a subscriber that deactivates from
+                    // SyncFailed already sees the refusal; on every push path, unlike the
+                    // loop-only park (JS `markPushRefused`, #1572).
+                    if (it is ConnectException) {
+                        val refusedCode = errorCodeOf(it)
+                        if (refusedCode == ErrDocumentSizeExceedsLimit.codeString ||
+                            refusedCode == ErrChangeTooLarge.codeString
+                        ) {
+                            attachment.markPushRefused()
+                        }
+                    }
                     resource.publish(
                         event = SyncStatusChanged.SyncFailed(
                             cause = it,
@@ -3190,12 +3207,17 @@ public class Client(
      * Shared by the public [detachDocument] ([skipPresenceClear] = false) and
      * [resyncAsync]'s S4 ([skipPresenceClear] = true, D3) so a resync's detach can skip
      * the presence clear without widening [detachDocument]'s own public signature.
+     * [tearDownOnError] = false (the keepalive deactivate's flushing detaches) leaves the client
+     * Activated when the detach fails with a 401, `ErrClientNotActivated` or
+     * `ErrClientNotFound`: the `DeactivateClient` that follows is the teardown, and it must
+     * still be sent.
      */
     @OptIn(DelicateCoroutinesApi::class)
     private fun detachDocumentDeferred(
         document: Document,
         keepalive: Boolean,
         skipPresenceClear: Boolean,
+        tearDownOnError: Boolean = true,
     ): Deferred<OperationResult> {
         checkYorkieError(
             isActive,
@@ -3263,7 +3285,9 @@ public class Client(
                         if (errorCodeOf(exception) == ErrUnauthenticated.codeString) {
                             shouldRefreshToken = true
                         }
-                        deactivateInternalIfOwned(ownsSession)
+                        if (tearDownOnError) {
+                            deactivateInternalIfOwned(ownsSession)
+                        }
                     }
                     // detach is a one-shot call site.
                     return@suspend Result.failure(it.unwrapInjectorError())
@@ -3796,7 +3820,17 @@ public class Client(
     /**
      * Deactivates this [Client].
      *
-     * @param keepalive 비활성화 요청을 앱이 종료되더라도 완료하도록 보장합니다. 페이지 언로드 또는 앱 종료 시에 사용합니다.
+     * With [DeactivateOptions.keepalive], the request runs outside this client's scope so it can
+     * complete while the app is shutting down. `DeactivateClient` carries no change pack, and the
+     * server refuses a detach that lands after it, so when any document holds unpushed
+     * operations every document is detached first (carrying those operations) and
+     * `DeactivateClient` is sent once the detaches have answered, or after at most 10 seconds,
+     * whichever comes first. If the process dies inside that window, `DeactivateClient` is
+     * never sent and the server's housekeeping deactivates the client later. A document whose
+     * last push the server refused outright, and one the offline store holds durably, are left
+     * out of the flush. With nothing to push, `DeactivateClient` goes out alone.
+     *
+     * @param deactivateOptions see [DeactivateOptions].
      */
     @OptIn(DelicateCoroutinesApi::class)
     public fun deactivateAsync(
@@ -3826,7 +3860,17 @@ public class Client(
         // before it returns; its completion must not end the new session (iOS #281).
         val ownsSession = captureSession()
 
-        val task = suspend {
+        val task = suspend task@{
+            // DeactivateClient carries no change pack, and a DetachDocument that lands after
+            // it is refused: a keepalive deactivate sends the last local changes first.
+            if (deactivateOptions.keepalive == true) {
+                flushBeforeKeepaliveDeactivate()
+                // A flushing detach's own failure can have ended this session already.
+                if (!ownsSession()) {
+                    deactivating = false
+                    return@task SUCCESS
+                }
+            }
             activationJob.cancelChildren()
             try {
                 service.deactivateClient(
@@ -3907,6 +3951,80 @@ public class Client(
             }
         } else {
             scope.async { task() }
+        }
+    }
+
+    /**
+     * Sends the last local changes before a keepalive [deactivateAsync] asks the server to
+     * deactivate. Ports the intent of JS `deactivateKeepalive` (`d906844c4`, #1572), adapted
+     * to Android: nothing is torn down before the response here, so each document leaves
+     * through the ordinary [detachDocumentDeferred] (its pack carries every unacked change)
+     * and no "leaving" variant is needed.
+     *
+     * When a document holds pushed-nowhere OPERATIONS (presence-only changes do not count: the
+     * server clears this client's presence on deactivation), every eligible document is
+     * detached concurrently, dirty ones first, and the caller waits for them, bounded by
+     * [keepaliveFlushTimeoutMs], so `DeactivateClient` is never sent ahead of a detach. With
+     * nothing dirty it is a no-op and `DeactivateClient` goes out alone, as before.
+     *
+     * Left out: a document whose last push the server refused outright (its detach would be
+     * refused too; `DeactivateClient` detaches it server-side) and a document the offline
+     * store holds durably (live, unpoisoned persist state): the store keeps the unpushed
+     * changes for the next attach, and pushing them here would land them twice. Failures are
+     * swallowed: the deactivate itself must still run.
+     */
+    private suspend fun flushBeforeKeepaliveDeactivate() {
+        val eligible = attachments.values.mapNotNull { attachment ->
+            val document = attachment.resource as? Document ?: return@mapNotNull null
+            val persisted = options.docStore != null &&
+                persistStates[storeKey(document.getKey())]?.poisoned == false
+            if (attachment.isPushRefused() || attachment.pushDenied || persisted ||
+                attachment.resyncing
+            ) {
+                return@mapNotNull null
+            }
+            Triple(document, attachment, document.pendingChanges())
+        }
+        val (dirty, clean) = eligible.partition { (_, _, pending) ->
+            pending.any { it.hasOperations }
+        }
+        if (dirty.isEmpty()) {
+            return
+        }
+        val detaches = (dirty + clean).mapNotNull { (document, attachment, pending) ->
+            // The pending-changes read above suspends, so a resync may have started since.
+            if (attachment.resyncing || attachments[document.getKey()] !== attachment) {
+                return@mapNotNull null
+            }
+            try {
+                detachDocumentDeferred(
+                    document,
+                    keepalive = true,
+                    // A clear already queued as the LAST presence change is not minted twice.
+                    skipPresenceClear = pending.lastOrNull { it.hasPresenceChange }
+                        ?.presenceChange == PresenceChange.Clear,
+                    // DeactivateClient is the teardown and must still be sent.
+                    tearDownOnError = false,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logDebug("DC", "keepalive flush detach of ${document.getKey()} failed: $e")
+                null
+            }
+        }
+        withTimeoutOrNull(keepaliveFlushTimeoutMs) {
+            detaches.forEach {
+                try {
+                    it.await().exceptionOrNull()?.let { failure ->
+                        logDebug("DC", "keepalive flush detach failed: $failure")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logDebug("DC", "keepalive flush detach failed: $e")
+                }
+            }
         }
     }
 
@@ -4660,10 +4778,11 @@ public class Client(
      */
     public data class DeactivateOptions(
         /**
-         * `keepalive` is used to enable the keepalive option when deactivating.
-         * If true, the client will request deactivation immediately using `fetch`
-         * with the `keepalive` option enabled. This is useful for ensuring the
-         * deactivation request completes even if the page is being unloaded.
+         * `keepalive` makes the deactivation outlive this client's own scope, so it can
+         * complete while the app is shutting down. If a document holds unpushed operations,
+         * they are sent first by detaching the documents, and `DeactivateClient` waits for
+         * those detaches for up to 10 seconds; process death in that window means
+         * `DeactivateClient` is not sent and the server's housekeeping cleans up the client.
          */
         val keepalive: Boolean? = null,
 
@@ -4697,6 +4816,9 @@ public class Client(
         // backoff does not collapse the hold to zero. Kept private/hardcoded, not exposed
         // as a public `Client.Options` field.
         private const val RETRY_SYNC_LOOP_DELAY_MS = 1_000L
+
+        /** Bounds the wait on a keepalive deactivate's flushing detaches (JS 10s, #1572). */
+        private const val KEEPALIVE_FLUSH_TIMEOUT_MS = 10_000L
 
         private const val BROADCAST_MAX_BACK_OFF = 20_000L
         private const val BROADCAST_INITIAL_RETRY_INTERVAL = 1_000

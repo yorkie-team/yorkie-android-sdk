@@ -1397,6 +1397,60 @@ public class Client(
     }
 
     /**
+     * Runs [send] and, when [Options.fetchAuthToken] is set and the answer is
+     * [ErrUnauthenticated], resends it exactly once under a refreshed token. Ports JS
+     * `retryAfterTokenRefresh` (`b3d45dc2b`, #1565), used by `attachDocument` only.
+     *
+     * Android's interceptor asks the injector on every request, so the "refresh" JS does by
+     * calling `refreshAuthToken` is, here, the resend carrying [FORCE_REFRESH_HEADER] (passed to
+     * [send] as `extraHeaders`): the interceptor then calls `fetchAuthToken(true)` for that
+     * request alone. The flag rides on the request, not on [shouldRefreshToken], which a
+     * concurrent request or another attach could consume or reset first. [ensureOwnsSession]
+     * runs before the refresh, so a session that went away asks for no token and sends nothing;
+     * its throw abandons the call.
+     *
+     * An injector rejection on the resend (surfaced by the interceptor as a
+     * [AuthTokenInjectorException] under a [ConnectException]) and a second
+     * [ErrUnauthenticated] are reported through [onHandled] and returned as the failure, so
+     * the caller does not run them through [handleConnectException] -- which would deactivate
+     * the client on the 401, or treat the rejection as a transport blip -- and the injector is
+     * asked to refresh once per call. Both leave [shouldRefreshToken] set, so the next request
+     * the app makes asks for a fresh token again. Any other resend failure is returned
+     * unmarked.
+     */
+    private suspend fun <T> retryAfterTokenRefresh(
+        ensureOwnsSession: () -> Unit,
+        onHandled: (Throwable) -> Unit,
+        send: suspend (extraHeaders: Map<String, List<String>>) -> ResponseMessage<T>,
+    ): ResponseMessage<T> {
+        val first = send(emptyMap())
+        val failure = (first as? ResponseMessage.Failure)?.cause
+        if (options.fetchAuthToken == null ||
+            failure !is ConnectException ||
+            errorCodeOf(failure) != ErrUnauthenticated.codeString
+        ) {
+            return first
+        }
+
+        ensureOwnsSession()
+        val second = send(mapOf(FORCE_REFRESH_HEADER to listOf("1")))
+        val secondFailure = (second as? ResponseMessage.Failure)?.cause
+        if (secondFailure != null &&
+            (
+                secondFailure.unwrapInjectorError() !== secondFailure ||
+                    (
+                        secondFailure is ConnectException &&
+                            errorCodeOf(secondFailure) == ErrUnauthenticated.codeString
+                        )
+                )
+        ) {
+            shouldRefreshToken = true
+            onHandled(secondFailure)
+        }
+        return second
+    }
+
+    /**
      * Sends the pack [document] currently holds via [send]; on
      * `ErrPresenceBaseUnavailable` ONLY -- the server held no base to fold a presence
      * patch into and stored nothing from the pack -- rewrites the earliest pending patch
@@ -2513,6 +2567,12 @@ public class Client(
      * initializer change. Document events emitted by the initializer change are always preceded
      * by the [ResourceStatus.Attached] [Document.Event.DocumentStatusChanged] event.
      *
+     * With [Options.fetchAuthToken] set, a 401 on the attach request is answered by sending
+     * the request once more under a refreshed token (`fetchAuthToken(true)`). A second 401, or
+     * a rejection of the refresh by the injector, is returned as the failure WITHOUT
+     * deactivating the client (matching JS); without a `fetchAuthToken` the 401 behaves as for
+     * any other one-shot call and deactivates the client.
+     *
      * @param initialPresence The initial presence of the client.
      * @param syncMode The synchronization mode of the document.
      * @param schema The schema used to validate the document.
@@ -2583,6 +2643,9 @@ public class Client(
                     // successfully read this session (spec 029).
                     var restoredEnvelope = false
                     var registered = false
+                    // The failure `retryAfterTokenRefresh` already dealt with (the injector's
+                    // rejection or a second 401): the catch below must not handle it again.
+                    var tokenRetryHandled: Throwable? = null
                     try {
                         // Actor-before-elements: setActor rewrites localChanges/changeID
                         // only, never root elements, so it must run before restoreFromBytes
@@ -2734,22 +2797,30 @@ public class Client(
                             ensureOwnsSession()
 
                             // (5) RPC — presents the restored checkpoint + epoch, if any.
-                            val response = sendWithPresenceBaseRetry(
-                                document,
-                                ownsSession = ownsSession,
-                            ) { pack ->
-                                service.attachDocument(
-                                    request = attachDocumentRequest {
-                                        clientId = requireClientId()
-                                        changePack = pack
-                                        schema?.let {
-                                            schemaKey = it
-                                        }
-                                        disableGc = disableGC
-                                        this.disablePresence = resolvedDisablePresence
-                                    },
-                                    headers = documentKey.attachmentBasedRequestHeader,
-                                )
+                            // Only this RPC is resent after a token refresh: the restore and
+                            // presence seed above are not idempotent (JS #1565).
+                            val response = retryAfterTokenRefresh(
+                                ensureOwnsSession = ::ensureOwnsSession,
+                                onHandled = { tokenRetryHandled = it },
+                            ) { extraHeaders ->
+                                sendWithPresenceBaseRetry(
+                                    document,
+                                    ownsSession = ownsSession,
+                                ) { pack ->
+                                    service.attachDocument(
+                                        request = attachDocumentRequest {
+                                            clientId = requireClientId()
+                                            changePack = pack
+                                            schema?.let {
+                                                schemaKey = it
+                                            }
+                                            disableGc = disableGC
+                                            this.disablePresence = resolvedDisablePresence
+                                        },
+                                        headers = documentKey.attachmentBasedRequestHeader +
+                                            extraHeaders,
+                                    )
+                                }
                             }.getOrThrow()
 
                             // A stale response must never mutate the document: stop BEFORE
@@ -3004,14 +3075,15 @@ public class Client(
                         }
                     } catch (e: Throwable) {
                         ensureActive()
-                        (e as? ConnectException)?.let { exception ->
-                            handleConnectException(exception) { ex ->
-                                if (errorCodeOf(ex) == ErrUnauthenticated.codeString) {
-                                    shouldRefreshToken = true
+                        (e as? ConnectException)?.takeIf { it !== tokenRetryHandled }
+                            ?.let { exception ->
+                                handleConnectException(exception) { ex ->
+                                    if (errorCodeOf(ex) == ErrUnauthenticated.codeString) {
+                                        shouldRefreshToken = true
+                                    }
+                                    deactivateInternalIfOwned(ownsSession)
                                 }
-                                deactivateInternalIfOwned(ownsSession)
                             }
-                        }
                         // attach is a one-shot call site -- surface the injector's own
                         // error, not connect-kotlin's wrapper. A server refusal that carries
                         // ErrDocumentAlreadyAttached becomes a YorkieException, so apps can

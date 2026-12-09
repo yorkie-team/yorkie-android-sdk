@@ -2821,6 +2821,11 @@ public class Client(
                                 ensureOwnsSession = ::ensureOwnsSession,
                                 onHandled = { tokenRetryHandled = it },
                             ) { extraHeaders ->
+                                // The force-refresh marker rides on the FIRST send of this
+                                // attempt only: the presence-base resend inside
+                                // `sendWithPresenceBaseRetry` calls the lambda below again,
+                                // and JS refreshes once, then runs pushWithPresenceBase.
+                                var pendingHeaders = extraHeaders
                                 sendWithPresenceBaseRetry(
                                     document,
                                     ownsSession = ownsSession,
@@ -2836,7 +2841,7 @@ public class Client(
                                             this.disablePresence = resolvedDisablePresence
                                         },
                                         headers = documentKey.attachmentBasedRequestHeader +
-                                            extraHeaders,
+                                            pendingHeaders.also { pendingHeaders = emptyMap() },
                                     )
                                 }
                             }.getOrThrow()

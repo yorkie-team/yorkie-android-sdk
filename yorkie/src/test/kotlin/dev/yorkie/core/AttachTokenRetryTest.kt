@@ -114,6 +114,45 @@ class AttachTokenRetryTest {
     }
 
     @Test
+    fun `the presence-base resend after the forced refresh does not refresh again`() = runTest {
+        runBlocking {
+            val service = spyk(MockYorkieService())
+            val client = newClient(service)
+            client.activateAsync().await()
+            val documentKey = "attach-token-retry-presence-base"
+            // The forced resend is answered ErrPresenceBaseUnavailable by the mock; the
+            // presence-base recovery then resends a rebuilt pack, which succeeds.
+            service.presenceBaseUnavailableOnceKeys += documentKey
+            val forceRefreshAtCall = mutableListOf<Boolean>()
+            coEvery { service.attachDocument(any(), any()) } coAnswers {
+                forceRefreshAtCall += FORCE_REFRESH_HEADER in secondArg<Headers>()
+                if (forceRefreshAtCall.size == 1) {
+                    failure(unauthenticatedConnectException())
+                } else {
+                    callOriginal()
+                }
+            }
+
+            val document = Document(documentKey)
+            val result = client.attachDocument(
+                document,
+                syncMode = Client.SyncMode.Manual,
+                disablePresence = true,
+            ).await()
+
+            assertTrue(result.isSuccess, "the presence-base resend succeeds")
+            // 401, forced resend (presence base unavailable), presence-base resend: the
+            // marker (one injector refresh) rides on the forced resend only.
+            assertEquals(listOf(false, true, false), forceRefreshAtCall)
+            assertTrue(service.presenceBaseUnavailableOnceKeys.isEmpty())
+            assertTrue(client.isActive)
+
+            client.deactivateAsync().await()
+            client.close()
+        }
+    }
+
+    @Test
     fun `attach throws the second 401 without handling it again`() = runTest {
         runBlocking {
             val service = spyk(MockYorkieService())

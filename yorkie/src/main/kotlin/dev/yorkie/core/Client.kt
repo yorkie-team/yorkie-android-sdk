@@ -123,6 +123,7 @@ import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.channels.onClosed
 import kotlinx.coroutines.channels.onFailure
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -3963,9 +3964,10 @@ public class Client(
      *
      * When a document holds pushed-nowhere OPERATIONS (presence-only changes do not count: the
      * server clears this client's presence on deactivation), every eligible document is
-     * detached concurrently, dirty ones first, and the caller waits for them, bounded by
-     * [keepaliveFlushTimeoutMs], so `DeactivateClient` is never sent ahead of a detach. With
-     * nothing dirty it is a no-op and `DeactivateClient` goes out alone, as before.
+     * detached concurrently, dirty ones first, and the caller waits for them. Finding them and
+     * waiting share one deadline, [keepaliveFlushTimeoutMs], and `DeactivateClient` is never
+     * sent ahead of a detach within it. With nothing dirty it is a no-op and
+     * `DeactivateClient` goes out alone, as before.
      *
      * Left out: a document whose last push the server refused outright (its detach would be
      * refused too; `DeactivateClient` detaches it server-side) and a document the offline
@@ -3974,6 +3976,18 @@ public class Client(
      * swallowed: the deactivate itself must still run.
      */
     private suspend fun flushBeforeKeepaliveDeactivate() {
+        // One deadline covers the discovery (each `pendingChanges()` waits on its document's
+        // dispatcher) and the detach waits. A flush that fails or runs out of time must never
+        // keep DeactivateClient from being sent, so nothing escapes this function: the task
+        // runs NonCancellable, so a CancellationException here is never the caller's.
+        try {
+            withTimeoutOrNull(keepaliveFlushTimeoutMs) { flushDirtyDocuments() }
+        } catch (e: Throwable) {
+            logDebug("DC", "keepalive flush failed: $e")
+        }
+    }
+
+    private suspend fun flushDirtyDocuments() {
         val eligible = attachments.values.mapNotNull { attachment ->
             val document = attachment.resource as? Document ?: return@mapNotNull null
             val persisted = options.docStore != null &&
@@ -3983,7 +3997,19 @@ public class Client(
             ) {
                 return@mapNotNull null
             }
-            Triple(document, attachment, document.pendingChanges())
+            // One unreadable document (e.g. closed: its dispatcher rejects the read) must not
+            // skip flushing the others. A cancellation of OUR deadline still propagates.
+            // The read runs as a separate job: `withContext(dispatcher)` cannot be abandoned
+            // while it waits behind a busy dispatcher, but awaiting a deferred can, so the
+            // deadline holds even when a document's dispatcher is blocked.
+            val pending = try {
+                scope.async { runCatching { document.pendingChanges() } }.await().getOrThrow()
+            } catch (e: Throwable) {
+                currentCoroutineContext().ensureActive()
+                logDebug("DC", "keepalive flush skipped ${document.getKey()}: $e")
+                return@mapNotNull null
+            }
+            Triple(document, attachment, pending)
         }
         val (dirty, clean) = eligible.partition { (_, _, pending) ->
             pending.any { it.hasOperations }
@@ -4006,24 +4032,20 @@ public class Client(
                     // DeactivateClient is the teardown and must still be sent.
                     tearDownOnError = false,
                 )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                currentCoroutineContext().ensureActive()
                 logDebug("DC", "keepalive flush detach of ${document.getKey()} failed: $e")
                 null
             }
         }
-        withTimeoutOrNull(keepaliveFlushTimeoutMs) {
-            detaches.forEach {
-                try {
-                    it.await().exceptionOrNull()?.let { failure ->
-                        logDebug("DC", "keepalive flush detach failed: $failure")
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    logDebug("DC", "keepalive flush detach failed: $e")
+        detaches.forEach {
+            try {
+                it.await().exceptionOrNull()?.let { failure ->
+                    logDebug("DC", "keepalive flush detach failed: $failure")
                 }
+            } catch (e: Throwable) {
+                currentCoroutineContext().ensureActive()
+                logDebug("DC", "keepalive flush detach failed: $e")
             }
         }
     }

@@ -47,6 +47,15 @@ internal val UserAgentInterceptor = object : Interceptor {
  */
 internal const val LOOP_RETRY_HEADER = "x-yorkie-internal-loop-retry"
 
+/**
+ * Per-request marker asking [authInterceptor] to call `fetchAuthToken(true)` for THIS request
+ * only, in addition to whatever [Client.shouldRefreshToken] says. Carried on the request, not
+ * as client state, so a concurrent request or another attach cannot consume or reset it before
+ * the request it was meant for builds its header (`Client.retryAfterTokenRefresh`). Always
+ * stripped below -- never reaches the wire.
+ */
+internal const val FORCE_REFRESH_HEADER = "x-yorkie-internal-force-refresh"
+
 internal fun Client.Options.authInterceptor(
     shouldRefreshTokenProvider: () -> Boolean,
     authTokenRefresher: AuthTokenRefresher,
@@ -79,9 +88,14 @@ internal fun Client.Options.authInterceptor(
                 }
                 fetchAuthToken?.let { tokenFetcher ->
                     val isLoopRequest = LOOP_RETRY_HEADER in request.headers
+                    val forced = FORCE_REFRESH_HEADER in request.headers
                     val token = authTokenRefresher.token(isLoopRequest) {
-                        runBlocking { tokenFetcher.invoke(shouldRefreshTokenProvider()) }
-                            .also { refreshTokenCallback?.invoke() }
+                        val globalRefresh = shouldRefreshTokenProvider()
+                        runBlocking { tokenFetcher.invoke(globalRefresh || forced) }
+                            // A request forced on its own account must not reset the GLOBAL
+                            // flag another request may be waiting to consume; every other
+                            // success does, as before.
+                            .also { if (!forced || globalRefresh) refreshTokenCallback?.invoke() }
                     }
                     // A loop request inside the backoff window with no token cached yet
                     // (the injector has never once succeeded) sends no auth header at all,
@@ -89,7 +103,7 @@ internal fun Client.Options.authInterceptor(
                     // own 401, which the loop's existing ErrUnauthenticated handling covers.
                     token?.let { put("authorization", listOf(it)) }
                 }
-                putAll(request.headers - LOOP_RETRY_HEADER)
+                putAll(request.headers - LOOP_RETRY_HEADER - FORCE_REFRESH_HEADER)
             }
         }
     }

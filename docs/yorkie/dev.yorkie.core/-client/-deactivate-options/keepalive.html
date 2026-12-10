@@ -45,7 +45,7 @@
                     </a>
             </div>
             <div class="library-version">
-0.7.29            </div>
+0.7.30            </div>
         </div>
         <div class="filter-section" id="filter-section">
                 <button class="platform-tag platform-selector jvm-like" data-active="" data-filter=":yorkie:dokkaHtml/release">androidJvm</button>
@@ -66,7 +66,7 @@
   <div class="cover ">
     <h1 class="cover"><span><span>keepalive</span></span></h1>
   </div>
-  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":yorkie:dokkaHtml/release"><div class="symbol monospace"><span class="token keyword">val </span><a href="keepalive.html">keepalive</a><span class="token operator">: </span><a href="https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-boolean/index.html">Boolean</a><span class="token operator">?</span><span class="token operator"> = </span>null</div><p class="paragraph"><code class="lang-kotlin">keepalive</code> is used to enable the keepalive option when deactivating. If true, the client will request deactivation immediately using <code class="lang-kotlin">fetch</code> with the <code class="lang-kotlin">keepalive</code> option enabled. This is useful for ensuring the deactivation request completes even if the page is being unloaded.</p></div></div>
+  <div class="platform-hinted " data-platform-hinted="data-platform-hinted"><div class="content sourceset-dependent-content" data-active="" data-togglable=":yorkie:dokkaHtml/release"><div class="symbol monospace"><span class="token keyword">val </span><a href="keepalive.html">keepalive</a><span class="token operator">: </span><a href="https://kotlinlang.org/api/latest/jvm/stdlib/kotlin-stdlib/kotlin/-boolean/index.html">Boolean</a><span class="token operator">?</span><span class="token operator"> = </span>null</div><p class="paragraph"><code class="lang-kotlin">keepalive</code> makes the deactivation outlive this client's own scope, so it can complete while the app is shutting down. If a document holds unpushed operations, they are sent first by detaching the documents, and <code class="lang-kotlin">DeactivateClient</code> waits for those detaches for up to 10 seconds; process death in that window means <code class="lang-kotlin">DeactivateClient</code> is not sent and the server's housekeeping cleans up the client.</p></div></div>
 </div>
       <div class="footer">
         <span class="go-to-top-icon"><a href="#content" id="go-to-top-link"></a></span><span>© 2026 Copyright</span><span

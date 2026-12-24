@@ -92,6 +92,34 @@ class GcSeenDeadAnchorTest {
     }
 
     /**
+     * I1 for a moveAfter LWW loser. A and B move "a" concurrently and B's move wins. B
+     * applies A's move after its own; the loser slot's removedAt must be the winner's
+     * ticket, which A has not seen, so minVV covering A's move does not let B purge the
+     * slot A still holds "a" in and inserts after.
+     */
+    @Test
+    fun `move loser slot is not purged while live elsewhere`() = runTest {
+        seenPaired { gc ->
+            val srv = AdvServer()
+            val (a, b) = newAdvClients(2)
+            seedArray(a, "a", "b", "c")
+            syncAll(srv, 2, gc, a, b)
+
+            update(a) { it.moveAfterByIndex(2, 0) }
+            update(b) { it.moveAfterByIndex(1, 0) }
+            srv.sync(a, gc)
+            // B pulls A's losing move, then reports it: minVV covers A's move.
+            syncAll(srv, 2, gc, b)
+
+            // A has not pulled B's move: "a" is live in A's slot, at the end.
+            update(a) { it.put("z", it.idAt(it.size - 1)) }
+            syncAll(srv, 3, gc, a, b)
+            assertEquals("""{"arr":["b","a","c","z"]}""", json(a))
+            assertConverged(a, b)
+        }
+    }
+
+    /**
      * I2 for the by-ID APIs. A captures the ticket of "b" before B removes it, sees the
      * removal, and then passes the stale ticket while C has already purged "b". A move of a
      * dead target is dropped, and a dead anchor re-resolves to its nearest live neighbour.

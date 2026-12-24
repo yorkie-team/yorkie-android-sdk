@@ -1,5 +1,7 @@
 package dev.yorkie.document
 
+import dev.yorkie.api.toByteString
+import dev.yorkie.api.toCrdtObject
 import dev.yorkie.document.crdt.CrdtArray
 import dev.yorkie.document.json.JsonArray
 import dev.yorkie.document.json.JsonPrimitive
@@ -124,6 +126,44 @@ class GcProducerRuleTest {
         assertEquals(2, ops.size)
         assertIs<MoveOperation>(ops[0])
         assertIs<ArraySetOperation>(ops[1])
+    }
+
+    /** Maps each dead position slot of the array to its removedAt. */
+    private fun deadSlots(arr: CrdtArray): Map<TimeTicket, TimeTicket?> {
+        return arr.getAllRGANodes().filter { it.elementEntry == null }
+            .associate { it.positionCreatedAt to it.positionRemovedAt }
+    }
+
+    @Test
+    fun `LWW loser slot carries the winning move on every replica`() = runTest {
+        val t = newTrio()
+        // Concurrent moves of "a". Whichever loses leaves a dead slot whose removedAt must be
+        // the winning move on both replicas, and in a snapshot.
+        update(t.a) { it.moveAfterByIndex(2, 0) }
+        update(t.b) { it.moveAfterByIndex(1, 0) }
+        sync(t.srv, false, t.a, t.b, t.a)
+        assertEquals(arrJson(t.a), arrJson(t.b))
+
+        val arrA = crdtArr(t.a)
+        val arrB = crdtArr(t.b)
+        val slotsA = deadSlots(arrA).toMutableMap()
+        val slotsB = deadSlots(arrB).toMutableMap()
+        assertEquals(2, slotsA.size, "first slot and the loser slot")
+
+        // A snapshot keeps each dead slot's removedAt.
+        for (c in listOf(t.a, t.b)) {
+            val restored = c.document.getRootObject().toByteString().toCrdtObject()
+            assertEquals(deadSlots(crdtArr(c)), deadSlots(restored["arr"] as CrdtArray))
+        }
+
+        // The first slot dies with whichever move a replica applies first, so its removedAt
+        // differs and either is sound. The loser slot must carry the winner on both.
+        for (elem in arrA) {
+            slotsA.remove(elem.createdAt)
+            slotsB.remove(elem.createdAt)
+        }
+        assertEquals(1, slotsA.size)
+        assertEquals(slotsA, slotsB)
     }
 
     private suspend fun noOpOfRemovedTarget(op: (JsonArray, TimeTicket) -> Unit) {

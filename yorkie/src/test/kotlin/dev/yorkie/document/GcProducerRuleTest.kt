@@ -126,6 +126,43 @@ class GcProducerRuleTest {
         assertIs<ArraySetOperation>(ops[1])
     }
 
+    private suspend fun noOpOfRemovedTarget(op: (JsonArray, TimeTicket) -> Unit) {
+        val t = newTrio()
+        val stale = staleIdOfB(t)
+        update(t.b) { it.removeAt(1) }
+        sync(t.srv, true, t.b)
+        window(t)
+        update(t.a) { op(it, stale) }
+        assertEquals(0, pendingOps(t.a).size)
+        deliver(t)
+        assertEquals("""["a","c"]""", arrJson(t.c))
+    }
+
+    @Test
+    fun `moveLast of a seen-removed target is a no-op`() = runTest {
+        noOpOfRemovedTarget { arr, target -> arr.moveLast(target) }
+    }
+
+    @Test
+    fun `moveFront of a seen-removed target is a no-op`() = runTest {
+        noOpOfRemovedTarget { arr, target -> arr.moveFront(target) }
+    }
+
+    @Test
+    fun `moveBefore of a seen-removed target is a no-op`() = runTest {
+        noOpOfRemovedTarget { arr, target -> arr.moveBefore(arr.idAt(0), target) }
+    }
+
+    @Test
+    fun `moveAfter of a seen-removed target is a no-op`() = runTest {
+        noOpOfRemovedTarget { arr, target -> arr.moveAfter(arr.idAt(0), target) }
+    }
+
+    @Test
+    fun `remove by id of a seen-removed target is a no-op`() = runTest {
+        noOpOfRemovedTarget { arr, target -> arr.remove(target) }
+    }
+
     private suspend fun namesNearestLiveSlot(op: (JsonArray, TimeTicket) -> Unit) {
         val t = newTrio()
         val stale = staleIdOfB(t)

@@ -168,11 +168,11 @@ class JsonArrayTest {
         assertEquals("[2,3,1]", target.toJson())
     }
 
-    // Ports JS SDK `crdt/array.ts` `getByID` parity (`8fb5a71c`, #1392): moving an id
-    // already removed must not crash, and the move's size must still be topped up to gc
-    // -- never silently dropped -- exactly like a move that lands on a live element.
+    // JS SDK v0.7.31 (#1580) dropped the #1392 producer behaviour: a local move of an element
+    // this replica has seen removed produces nothing. The remote apply path
+    // (MoveOperation.execute) still books such a move to gc.
     @Test
-    fun `moveFront of an already-removed element does not NPE and books its move to gc`() {
+    fun `moveFront of an already-removed element produces nothing`() {
         target.apply {
             put(1)
             put(2)
@@ -183,14 +183,15 @@ class JsonArrayTest {
         assertEquals("[1,2]", target.toJson())
 
         val gcBeforeMove = totalDataSize(target.context.root.docSize.gc)
+        val opsBefore = pendingOperations().size
+        val ticketBefore = target.context.lastTimeTicket
 
         target.moveFront(removedElement.id)
 
         assertEquals("[1,2]", target.toJson(), "the removed element must stay out of the live view")
-        assertTrue(
-            totalDataSize(target.context.root.docSize.gc) > gcBeforeMove,
-            "the move must top up the already-removed element's gc charge, not drop it",
-        )
+        assertEquals(gcBeforeMove, totalDataSize(target.context.root.docSize.gc))
+        assertEquals(opsBefore, pendingOperations().size)
+        assertEquals(ticketBefore, target.context.lastTimeTicket)
     }
 
     @Test
@@ -302,4 +303,67 @@ class JsonArrayTest {
         val move = pendingOperations().last() as MoveOperation
         assertEquals(target.target.posCreatedAt(first.id), move.prevCreatedAt)
     }
+
+    @Test
+    fun `remove of an already-removed element returns it and produces no operation`() {
+        target.apply {
+            put(1)
+            put(2)
+        }
+        val removed = requireNotNull(target.getAs<JsonPrimitive>(1))
+        target.remove(removed.id)
+        val opsBefore = pendingOperations().size
+        val ticketBefore = target.context.lastTimeTicket
+        val gcBefore = totalDataSize(target.context.root.docSize.gc)
+
+        val again = target.remove(removed.id)
+
+        assertEquals(removed.id, again.id)
+        assertEquals(opsBefore, pendingOperations().size)
+        assertEquals(ticketBefore, target.context.lastTimeTicket)
+        assertEquals(gcBefore, totalDataSize(target.context.root.docSize.gc))
+    }
+
+    @Test
+    fun `moveBefore of a removed target with an unknown next is a silent no-op`() {
+        target.apply {
+            put(1)
+            put(2)
+        }
+        val removed = requireNotNull(target.getAs<JsonPrimitive>(1))
+        target.remove(removed.id)
+        val opsBefore = pendingOperations().size
+        val ticketBefore = target.context.lastTimeTicket
+
+        target.moveBefore(createTimeTicket(), removed.id)
+
+        assertEquals(opsBefore, pendingOperations().size)
+        assertEquals(ticketBefore, target.context.lastTimeTicket)
+        assertEquals("[1]", target.toJson())
+    }
+
+    @Test
+    fun `a move or remove of a removed target consumes no ticket`() {
+        target.apply {
+            put(1)
+            put(2)
+            put(3)
+        }
+        val head = requireNotNull(target.getAs<JsonPrimitive>(0))
+        val removed = requireNotNull(target.getAs<JsonPrimitive>(2))
+        target.remove(removed.id)
+        val opsBefore = pendingOperations().size
+        val ticketBefore = target.context.lastTimeTicket
+
+        target.moveFront(removed.id)
+        target.moveLast(removed.id)
+        target.moveAfter(head.id, removed.id)
+        target.moveBefore(head.id, removed.id)
+        target.remove(removed.id)
+
+        assertEquals(opsBefore, pendingOperations().size)
+        assertEquals(ticketBefore, target.context.lastTimeTicket)
+    }
+
+    private fun createTimeTicket() = TimeTicket(999, 0u, "000000000000000000000009")
 }

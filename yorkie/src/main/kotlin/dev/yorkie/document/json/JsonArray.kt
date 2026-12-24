@@ -174,7 +174,16 @@ public class JsonArray internal constructor(
         return deleted.toJsonElement(context)
     }
 
+    /**
+     * Removes the element of the given [createdAt]. An element this replica has already seen
+     * removed is gone, and a peer may have collected it, so removing it again produces no
+     * operation and consumes no ticket; the removed element is returned. An unknown
+     * [createdAt] still throws.
+     */
     public fun remove(createdAt: TimeTicket): JsonElement {
+        target.getByID(createdAt)?.takeIf { it.isRemoved }?.let {
+            return it.toJsonElement(context)
+        }
         val executedAt = context.issueTimeTicket()
         val deleted = target.delete(createdAt, executedAt)
         context.push(
@@ -193,6 +202,8 @@ public class JsonArray internal constructor(
     }
 
     public fun moveBefore(nextCreatedAt: TimeTicket, createdAt: TimeTicket) {
+        // Check the target first: resolving `next` of a removed target must not throw.
+        if (isRemovedTarget(createdAt)) return
         moveInternal(target.getPrevCreatedAt(nextCreatedAt), createdAt)
     }
 
@@ -204,7 +215,21 @@ public class JsonArray internal constructor(
         moveInternal(target.lastLiveCreatedAt, createdAt)
     }
 
+    /**
+     * Returns whether this array holds [createdAt] as an element this replica has seen removed.
+     * An element it does not hold at all is left to the lookup that follows, which reports it.
+     */
+    private fun isRemovedTarget(createdAt: TimeTicket): Boolean {
+        return target.getByID(createdAt)?.isRemoved == true
+    }
+
+    /**
+     * Moves [createdAt] after [prevCreatedAt]. A target this replica has seen removed is left
+     * where it is and nothing is produced: a peer may already have collected it. This guards
+     * the local producer only; a remote [MoveOperation] still applies whatever arrives.
+     */
     private fun moveInternal(prevCreatedAt: TimeTicket, createdAt: TimeTicket) {
+        if (isRemovedTarget(createdAt)) return
         val executedAt = context.issueTimeTicket()
         // Convert the anchor from element identity to its current position identity for the
         // operation wire format. Falls back to the input when it is already a position key

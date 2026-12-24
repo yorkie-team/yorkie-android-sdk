@@ -110,7 +110,7 @@ public class JsonArray internal constructor(
     }
 
     private fun putCrdtElement(value: CrdtElement, prevCreatedAt: TimeTicket? = null) {
-        val prevCreated = prevCreatedAt ?: target.lastLiveCreatedAt
+        val prevCreated = prevCreatedAt?.let(::resolvePrevAnchor) ?: target.lastLiveCreatedAt
         target.insertAfter(prevCreated, value)
         context.registerElement(value, target)
         context.push(
@@ -209,7 +209,7 @@ public class JsonArray internal constructor(
         // Convert the anchor from element identity to its current position identity for the
         // operation wire format. Falls back to the input when it is already a position key
         // (e.g. dummy head, or a position key from getPrevCreatedAt/lastLiveCreatedAt).
-        val prevPosCreatedAt = posCreatedAtOrSelf(prevCreatedAt)
+        val prevPosCreatedAt = resolvePrevAnchor(prevCreatedAt)
         context.push(
             MoveOperation(
                 parentCreatedAt = target.createdAt,
@@ -243,6 +243,22 @@ public class JsonArray internal constructor(
      */
     private fun posCreatedAtOrSelf(createdAt: TimeTicket): TimeTicket {
         return runCatching { target.posCreatedAt(createdAt) }.getOrDefault(createdAt)
+    }
+
+    /**
+     * Returns the position identity to anchor an insert or a move after the element of
+     * [prevCreatedAt]. An element this replica has seen removed is a slot a peer may already
+     * have collected, so the anchor re-resolves to the nearest live element before it (or the
+     * head), as `moveBefore` resolves a removed `next`. Otherwise the element identity is
+     * converted to its current position identity (a moved element's original slot is dead).
+     * See "seen implies never referenced again" in Yorkie's garbage-collection design.
+     */
+    private fun resolvePrevAnchor(prevCreatedAt: TimeTicket): TimeTicket {
+        val prev = target.getByID(prevCreatedAt)
+        if (prev != null && prev.isRemoved) {
+            return target.getPrevCreatedAt(prev.createdAt)
+        }
+        return posCreatedAtOrSelf(prevCreatedAt)
     }
 
     /**
@@ -290,11 +306,12 @@ public class JsonArray internal constructor(
             _value = value,
             createdAt = ticket,
         )
-        target.insertAfter(prev.createdAt, element)
+        val anchor = resolvePrevAnchor(prev.createdAt)
+        target.insertAfter(anchor, element)
         context.registerElement(element, target)
         context.push(
             AddOperation(
-                prevCreatedAt = prev.createdAt,
+                prevCreatedAt = anchor,
                 value = element.deepCopy(),
                 parentCreatedAt = target.createdAt,
                 executedAt = ticket,

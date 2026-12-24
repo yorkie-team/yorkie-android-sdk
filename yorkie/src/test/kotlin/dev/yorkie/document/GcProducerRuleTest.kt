@@ -149,8 +149,18 @@ class GcProducerRuleTest {
     }
 
     @Test
+    fun `put after a seen-removed anchor names the nearest live slot`() = runTest {
+        namesNearestLiveSlot { arr, anchor -> arr.put("z", anchor) }
+    }
+
+    @Test
     fun `insertBefore with a seen-removed anchor names the nearest live slot`() = runTest {
         namesNearestLiveSlot { arr, anchor -> arr.insertBefore(anchor, "z") }
+    }
+
+    @Test
+    fun `moveAfter with a seen-removed anchor names the nearest live slot`() = runTest {
+        namesNearestLiveSlot { arr, anchor -> arr.moveAfter(anchor, arr.idAt(1)) }
     }
 
     @Test

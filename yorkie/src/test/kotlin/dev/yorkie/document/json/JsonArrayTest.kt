@@ -7,6 +7,8 @@ import dev.yorkie.document.crdt.CrdtObject
 import dev.yorkie.document.crdt.CrdtPrimitive
 import dev.yorkie.document.crdt.CrdtRoot
 import dev.yorkie.document.crdt.ElementRht
+import dev.yorkie.document.operation.AddOperation
+import dev.yorkie.document.operation.MoveOperation
 import dev.yorkie.document.time.TimeTicket
 import dev.yorkie.util.YorkieException
 import dev.yorkie.util.totalDataSize
@@ -242,5 +244,62 @@ class JsonArrayTest {
         assertThrows(TypeCastException::class.java) {
             target.getAs<JsonArray>(0)
         }
+    }
+
+    private fun pendingOperations() = target.context.toChange().operations
+
+    @Test
+    fun `insertIntegerAfter a moved element anchors on its current slot`() {
+        target.apply {
+            put(1)
+            put(2)
+            put(3)
+        }
+        val first = requireNotNull(target.getAs<JsonPrimitive>(0))
+        target.moveLast(first.id)
+        assertEquals("[2,3,1]", target.toJson())
+
+        target.insertIntegerAfter(2, 9)
+
+        assertEquals("[2,3,1,9]", target.toJson())
+        val add = pendingOperations().last() as AddOperation
+        assertEquals(target.target.posCreatedAt(first.id), add.prevCreatedAt)
+    }
+
+    @Test
+    fun `put with the id of a moved element anchors on its current slot`() {
+        target.apply {
+            put(1)
+            put(2)
+            put(3)
+        }
+        val first = requireNotNull(target.getAs<JsonPrimitive>(0))
+        target.moveLast(first.id)
+        assertEquals("[2,3,1]", target.toJson())
+
+        target.put(9, first.id)
+
+        assertEquals("[2,3,1,9]", target.toJson())
+        val add = pendingOperations().last() as AddOperation
+        assertEquals(target.target.posCreatedAt(first.id), add.prevCreatedAt)
+    }
+
+    @Test
+    fun `moveAfter with the id of a moved prev names its current slot`() {
+        target.apply {
+            put(1)
+            put(2)
+            put(3)
+        }
+        val first = requireNotNull(target.getAs<JsonPrimitive>(0))
+        val second = requireNotNull(target.getAs<JsonPrimitive>(1))
+        target.moveLast(first.id)
+        assertEquals("[2,3,1]", target.toJson())
+
+        target.moveAfter(first.id, second.id)
+
+        assertEquals("[3,1,2]", target.toJson())
+        val move = pendingOperations().last() as MoveOperation
+        assertEquals(target.target.posCreatedAt(first.id), move.prevCreatedAt)
     }
 }

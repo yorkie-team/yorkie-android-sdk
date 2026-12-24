@@ -119,8 +119,18 @@ class GcSeenDeadAnchorTest {
     }
 
     @Test
+    fun `stale ticket after a seen removal - put anchor`() = runTest {
+        staleTicket { arr, stale -> arr.put("z", stale) }
+    }
+
+    @Test
     fun `stale ticket after a seen removal - insertBefore anchor`() = runTest {
         staleTicket { arr, stale -> arr.insertBefore(stale, "z") }
+    }
+
+    @Test
+    fun `stale ticket after a seen removal - moveAfter anchor`() = runTest {
+        staleTicket { arr, stale -> arr.moveAfter(stale, arr.idAt(1)) }
     }
 
     @Test

@@ -64,6 +64,34 @@ class GcSeenDeadAnchorTest {
     private fun JsonArray.idAt(index: Int): TimeTicket = (get(index) as JsonPrimitive).id
 
     /**
+     * The #2443 shape. B attaches after A purged the tail tombstone "x", receives "x"
+     * through the change log, and appends while it holds "x" as a seen but uncollected
+     * tombstone. Append must anchor on the last live slot.
+     */
+    @Test
+    fun `late attacher appends after a seen tombstone`() = runTest {
+        seenPaired { gc ->
+            val srv = AdvServer()
+            val (a, b) = newAdvClients(2)
+            seedArray(a, "x")
+            srv.sync(a, gc)
+            update(a) { it.removeAt(0) }
+            // A is the only attached client: its row alone makes minVV cover the removal.
+            syncAll(srv, 2, gc, a)
+            // B attaches with an empty vector, so its reply covers nothing.
+            srv.sync(b, gc)
+            if (gc) {
+                assertEquals(0, a.document.garbageLength, "A purged the tombstone")
+                assertEquals(1, b.document.garbageLength, "B holds the tombstone")
+            }
+            update(b) { it.put("y") }
+            syncAll(srv, 3, gc, b, a)
+            assertEquals("""{"arr":["y"]}""", json(a))
+            assertConverged(a, b)
+        }
+    }
+
+    /**
      * I2 for the by-ID APIs. A captures the ticket of "b" before B removes it, sees the
      * removal, and then passes the stale ticket while C has already purged "b". A move of a
      * dead target is dropped, and a dead anchor re-resolves to its nearest live neighbour.

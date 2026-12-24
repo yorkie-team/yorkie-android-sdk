@@ -110,7 +110,7 @@ public class JsonArray internal constructor(
     }
 
     private fun putCrdtElement(value: CrdtElement, prevCreatedAt: TimeTicket? = null) {
-        val prevCreated = prevCreatedAt ?: target.lastCreatedAt
+        val prevCreated = prevCreatedAt ?: target.lastLiveCreatedAt
         target.insertAfter(prevCreated, value)
         context.registerElement(value, target)
         context.push(
@@ -201,14 +201,14 @@ public class JsonArray internal constructor(
     }
 
     public fun moveLast(createdAt: TimeTicket) {
-        moveInternal(target.lastCreatedAt, createdAt)
+        moveInternal(target.lastLiveCreatedAt, createdAt)
     }
 
     private fun moveInternal(prevCreatedAt: TimeTicket, createdAt: TimeTicket) {
         val executedAt = context.issueTimeTicket()
         // Convert the anchor from element identity to its current position identity for the
         // operation wire format. Falls back to the input when it is already a position key
-        // (e.g. dummy head, or a position key from getPrevCreatedAt/lastCreatedAt).
+        // (e.g. dummy head, or a position key from getPrevCreatedAt/lastLiveCreatedAt).
         val prevPosCreatedAt = posCreatedAtOrSelf(prevCreatedAt)
         context.push(
             MoveOperation(

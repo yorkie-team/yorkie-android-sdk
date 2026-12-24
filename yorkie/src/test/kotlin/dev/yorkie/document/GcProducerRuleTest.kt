@@ -85,6 +85,28 @@ class GcProducerRuleTest {
     }
 
     @Test
+    fun `append after a seen tail removal anchors on the last live slot`() = runTest {
+        val t = newTrio()
+        update(t.b) { it.removeAt(2) }
+        sync(t.srv, true, t.b)
+        window(t)
+        update(t.a) { it.put("d") }
+        deliver(t)
+        assertEquals("""["a","b","d"]""", arrJson(t.c))
+    }
+
+    @Test
+    fun `moveLast after a seen tail removal anchors on the last live slot`() = runTest {
+        val t = newTrio()
+        update(t.b) { it.removeAt(2) }
+        sync(t.srv, true, t.b)
+        window(t)
+        update(t.a) { it.moveLast(it.idAt(0)) }
+        deliver(t)
+        assertEquals("""["b","a"]""", arrJson(t.c))
+    }
+
+    @Test
     fun `set on an unmoved element stays ArraySet`() = runTest {
         val t = newTrio()
         update(t.a) { it[1] = "B" }
@@ -134,5 +156,23 @@ class GcProducerRuleTest {
     @Test
     fun `moveBefore with a seen-removed anchor names the nearest live slot`() = runTest {
         namesNearestLiveSlot { arr, anchor -> arr.moveBefore(anchor, arr.idAt(1)) }
+    }
+
+    /**
+     * The order change accepted upstream as K1. An append made after a seen tail removal
+     * anchors on the last live slot, so it lands before a concurrent, older insert at that
+     * slot. Without the rule it anchors on the tombstone and lands after it:
+     * ["a","b","y","e"].
+     */
+    @Test
+    fun `append order after a seen tail removal (K1)`() = runTest {
+        val t = newTrio()
+        update(t.b) { it.removeAt(2) }
+        sync(t.srv, true, t.b)
+        update(t.c) { it.put("y", it.idAt(1)) }
+        sync(t.srv, true, t.a)
+        update(t.a) { it.put("e") }
+        deliver(t)
+        assertEquals("""["a","b","e","y"]""", arrJson(t.c))
     }
 }

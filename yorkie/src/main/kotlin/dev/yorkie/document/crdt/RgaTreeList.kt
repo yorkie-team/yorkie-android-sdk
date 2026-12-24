@@ -45,10 +45,20 @@ internal class RgaTreeList : Iterable<RgaTreeList.Node>, GCParent<RgaTreeList.No
         get() = dummyHead.value
 
     /**
-     * Returns the position identity of the last node.
+     * Returns the position identity of the last node, which may be a slot this replica has
+     * seen dead. Not safe as an anchor for a producer: use [lastLiveCreatedAt].
      */
     val lastCreatedAt
         get() = last.positionCreatedAt
+
+    /**
+     * Returns the position identity of the last slot holding a live element, or the dummy
+     * head when there is none. Unlike [lastCreatedAt] it never names a slot this replica has
+     * seen dead, so it is the anchor an append produces: a peer may already have collected a
+     * dead tail slot ("seen implies never referenced again", yorkie#2443).
+     */
+    val lastLiveCreatedAt: TimeTicket
+        get() = ((if (length > 0) getByIndex(length - 1) else null) ?: dummyHead).positionCreatedAt
 
     /**
      * Returns the value of the last live node, skipping bare position nodes

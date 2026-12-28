@@ -89,8 +89,13 @@ public class JsonArray internal constructor(
         putPrimitive(value, prevCreatedAt)
 
     private fun putPrimitive(value: Any, prevCreatedAt: TimeTicket? = null) {
+        // A JsonPrimitive may come from removeAt and still carry its removedAt, so it is
+        // put as a new element with a new ticket, as yorkie-js-sdk does.
         val primitive = if (value is JsonPrimitive) {
-            value.target
+            CrdtPrimitive(
+                (value.target.deepCopy() as CrdtPrimitive).value,
+                context.issueTimeTicket(),
+            )
         } else {
             CrdtPrimitive(value, context.issueTimeTicket())
         }

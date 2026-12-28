@@ -50,7 +50,7 @@ class JsonArrayTest {
             putNewArray().put(1)
             putNewObject().setNewArray("array")
         }
-        assertTrue(jsonPrimitive in target)
+        assertTrue(target.any { (it as? JsonPrimitive)?.value == "json" })
         assertEquals(
             """[false,0,1,2.0,"string","Ynl0ZSBhcnJheQ==","1970-01-01T00:00:01.000Z"""" +
                 ""","json",[1],{"array":[]}]""".trimMargin(),
@@ -366,4 +366,25 @@ class JsonArrayTest {
     }
 
     private fun createTimeTicket() = TimeTicket(999, 0u, "000000000000000000000009")
+
+    /**
+     * Putting back a primitive taken from removeAt builds a new element with a new ticket,
+     * as yorkie-js-sdk does, so it is live and lands at the tail.
+     */
+    @Test
+    fun `should put a removed primitive back as a new element`() {
+        target.apply {
+            put(1)
+            put(2)
+            put(3)
+        }
+        val removed = target.removeAt(0) as JsonPrimitive
+        target.put(removed)
+        target.put(4)
+
+        assertEquals("[2,3,1,4]", target.toJson())
+        val readded = target[2] as JsonPrimitive
+        assertEquals(1, readded.value)
+        assertTrue(readded.id != removed.id, "the re-added element must get a new ticket")
+    }
 }

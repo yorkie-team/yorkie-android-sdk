@@ -220,7 +220,7 @@ class DocumentSkipHistoryTest {
     }
 
     @Test
-    fun `skipHistory overwrite of an ordinary key undoes as a no-op and redoes by LWW`() = runTest {
+    fun `skipHistory overwrite of an ordinary key undoes as a no-op`() = runTest {
         // E1 - ordinary: k = "1"
         target.updateAsync { root, _ ->
             root["k"] = "1"
@@ -235,18 +235,12 @@ class DocumentSkipHistoryTest {
 
         // Undo direction: E1's reverse op is a Remove targeting the specific "1"
         // element, which the skipHistory write already tombstoned (superseded by
-        // "bookkeeping"). Removing an already-superseded element is a no-op on the
-        // active value — remote-like semantics mean createdAt is not retargeted —
-        // so "bookkeeping" is what survives, not "1".
+        // "bookkeeping"). As in yorkie-js-sdk, an undo Remove whose target this
+        // replica has seen removed is skipped: "bookkeeping" survives and the
+        // skipped undo leaves nothing to redo.
         target.history.undoAsync().await()
         assertEquals("bookkeeping", target.getRoot().getAs<JsonPrimitive>("k").value)
-
-        // Redo direction: replaying E1 is an ordinary Set of "1" with a freshly
-        // issued (newer) ticket, so it wins LWW over "bookkeeping" exactly as any
-        // genuinely remote write with a newer ticket would — this is the same
-        // remote-like contract, not a special-cased no-op.
-        target.history.redoAsync().await()
-        assertEquals("1", target.getRoot().getAs<JsonPrimitive>("k").value)
+        assertFalse(target.history.canRedo())
     }
 
     @Test

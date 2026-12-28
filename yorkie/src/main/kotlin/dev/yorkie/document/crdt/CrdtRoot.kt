@@ -153,6 +153,13 @@ internal class CrdtRoot(val rootObject: CrdtObject) {
     }
 
     /**
+     * Returns the element and its parent registered under [createdAt], if any.
+     */
+    fun findElementPairByCreatedAt(createdAt: TimeTicket): CrdtElementPair? {
+        return elementPairMapByCreatedAt[createdAt]
+    }
+
+    /**
      * Creates an array of the sub paths for the given element.
      */
     private fun createSubPaths(createdAt: TimeTicket): List<String> {

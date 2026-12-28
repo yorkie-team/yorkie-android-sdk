@@ -262,4 +262,23 @@ class GcProducerRuleTest {
         deliver(t)
         assertEquals("""["a","b","e","y"]""", arrJson(t.c))
     }
+
+    /**
+     * An undo of a put whose element this replica has seen removed is skipped, as in
+     * yorkie-js-sdk's RemoveOperation under OpSource.UndoRedo. Sending the RemoveOperation
+     * would name a node c has already collected.
+     */
+    @Test
+    fun `undo of a put whose element was seen removed is a no-op`() = runTest {
+        val t = newTrio()
+        update(t.a) { it.put("d") }
+        repeat(2) { sync(t.srv, true, t.a, t.b, t.c) }
+        update(t.b) { it.removeAt(3) }
+        sync(t.srv, true, t.b)
+        window(t)
+        t.a.document.history.undoAsync().await().getOrThrow()
+        assertTrue(pendingOps(t.a).isEmpty(), "the skipped undo must not emit an operation")
+        deliver(t)
+        assertEquals("""["a","b","c"]""", arrJson(t.c))
+    }
 }

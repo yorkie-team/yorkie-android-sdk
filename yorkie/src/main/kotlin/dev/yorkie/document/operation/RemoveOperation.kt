@@ -34,6 +34,14 @@ internal data class RemoveOperation(
         versionVector: VersionVector?,
     ): ExecutionResult {
         val parentObject = root.findByCreatedAt(parentCreatedAt)
+        // An undo/redo whose target, or one of its ancestors, this replica has seen
+        // removed is skipped, as in yorkie-js-sdk: the removal may already be collected
+        // on a peer, which would then fail to apply this operation.
+        if (parentObject is CrdtContainer && source == OpSource.UndoRedo &&
+            isTargetOrAncestorRemoved(root)
+        ) {
+            return ExecutionResult(opInfos = emptyList(), executed = false)
+        }
         return if (parentObject is CrdtContainer) {
             // Capture BEFORE delete for reverse op
             val key = parentObject.subPathOf(createdAt)
@@ -88,6 +96,16 @@ internal data class RemoveOperation(
             logError(TAG, "only object and array can execute remove: $parentObject")
             ExecutionResult(opInfos = emptyList(), executed = false)
         }
+    }
+
+    private fun isTargetOrAncestorRemoved(root: CrdtRoot): Boolean {
+        var pair = root.findElementPairByCreatedAt(createdAt)
+        while (pair != null) {
+            if (pair.element.isRemoved) return true
+            val parent = pair.parent ?: return false
+            pair = root.findElementPairByCreatedAt(parent.createdAt)
+        }
+        return false
     }
 
     companion object {

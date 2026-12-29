@@ -4,6 +4,7 @@ import dev.yorkie.api.toByteString
 import dev.yorkie.api.toCrdtObject
 import dev.yorkie.document.crdt.CrdtArray
 import dev.yorkie.document.json.JsonArray
+import dev.yorkie.document.json.JsonObject
 import dev.yorkie.document.json.JsonPrimitive
 import dev.yorkie.document.operation.AddOperation
 import dev.yorkie.document.operation.ArraySetOperation
@@ -280,5 +281,36 @@ class GcProducerRuleTest {
         assertTrue(pendingOps(t.a).isEmpty(), "the skipped undo must not emit an operation")
         deliver(t)
         assertEquals("""["a","b","c"]""", arrJson(t.c))
+    }
+
+    @Test
+    fun `undo of a primitive copied to another object converges`() = runTest {
+        val srv = AdvServer()
+        val (a, b) = newAdvClients(2)
+        a.document.updateAsync { root, _ -> root.setNewObject("o") }.await().getOrThrow()
+        a.document.updateAsync { root, _ ->
+            root["a"] = 1
+            root.getAs<JsonObject>("o")["b"] = root.getAs<JsonPrimitive>("a")
+        }.await().getOrThrow()
+        a.document.history.undoAsync().await().getOrThrow()
+        sync(srv, true, a, b)
+        assertEquals("""{"o":{}}""", b.document.toJson())
+        assertEquals(b.document.toJson(), a.document.toJson())
+    }
+
+    @Test
+    fun `undo of an array item copied to an object field converges`() = runTest {
+        val srv = AdvServer()
+        val (a, b) = newAdvClients(2)
+        a.document.updateAsync { root, _ -> root.setNewArray("arr") }.await().getOrThrow()
+        a.document.updateAsync { root, _ ->
+            val arr = root.getAs<JsonArray>("arr")
+            arr.put(1)
+            root["a"] = arr[0] as JsonPrimitive
+        }.await().getOrThrow()
+        a.document.history.undoAsync().await().getOrThrow()
+        sync(srv, true, a, b)
+        assertEquals("""{"arr":[]}""", b.document.toJson())
+        assertEquals(b.document.toJson(), a.document.toJson())
     }
 }

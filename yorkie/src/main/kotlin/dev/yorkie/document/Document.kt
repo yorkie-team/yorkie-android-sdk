@@ -1464,10 +1464,10 @@ public class Document(
         // through undo. executedOperations already excludes an operation
         // whose target was garbage-collected while the undo was pending
         // (its own execute found no target to act on), so that case is
-        // still gated out here. A target merely tombstoned by a peer is
-        // not: JS skips Set/Remove there under OpSource.UndoRedo, Android
-        // still executes, sends the change and emits LocalChange
-        // (replicas converge either way). The gate matches JS
+        // still gated out here. A Remove whose target this replica has
+        // seen removed is skipped as in JS (RemoveOperation under
+        // OpSource.UndoRedo), since a peer may have collected the target.
+        // A Set on a tombstoned object still executes, unlike JS. The gate matches JS
         // document.ts's `!operations.length`. A restore/retombstone op
         // always counts as executed here, matching JS, even when its own
         // opInfos come back empty: an undo that only cancels a removal

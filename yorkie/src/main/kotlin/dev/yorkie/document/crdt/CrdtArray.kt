@@ -17,7 +17,7 @@ internal data class CrdtArray(
 
     /**
      * The value of the last live element, skipping bare position nodes left by
-     * moves. Not anchor-safe: use [lastCreatedAt] for anchoring inserts.
+     * moves. Not anchor-safe: use [lastLiveCreatedAt] for anchoring appends.
      */
     val last
         get() = elements.lastElement
@@ -27,6 +27,13 @@ internal data class CrdtArray(
 
     val lastCreatedAt
         get() = elements.lastCreatedAt
+
+    /**
+     * The position identity of the last slot holding a live element (the dummy head when
+     * empty). The anchor for appends: see [RgaTreeList.lastLiveCreatedAt].
+     */
+    val lastLiveCreatedAt
+        get() = elements.lastLiveCreatedAt
 
     /**
      * Returns the sub path of the given [createdAt] element.

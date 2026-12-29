@@ -64,8 +64,10 @@ public class JsonObject internal constructor(
 
     private fun setPrimitive(key: String, value: Any?) {
         val executedAt = context.issueTimeTicket()
+        // A JsonPrimitive may still be live elsewhere in the document, so it is set as a new
+        // element with a new ticket, as yorkie-js-sdk does: two elements never share one.
         val primitive = if (value is JsonPrimitive) {
-            value.target
+            CrdtPrimitive((value.target.deepCopy() as CrdtPrimitive).value, executedAt)
         } else {
             CrdtPrimitive(value, executedAt)
         }

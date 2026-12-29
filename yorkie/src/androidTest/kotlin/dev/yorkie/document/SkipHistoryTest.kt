@@ -18,9 +18,8 @@ import org.junit.runner.RunWith
  * spec 009 C9 convergence probes for the spec 008 single-replica
  * skipHistory/undo expectations: a pending tree undo entry reconciled
  * across a skipHistory index shift (F2), and a skipHistory overwrite of
- * an ordinary key that undoes as a no-op and redoes by LWW (F11) — both
- * asserted equal on both replicas after undo, after redo, and after
- * bidirectional sync.
+ * an ordinary key that undoes as a no-op and leaves nothing to redo (F11) —
+ * both asserted equal on both replicas after bidirectional sync.
  */
 @RunWith(AndroidJUnit4::class)
 class SkipHistoryTest {
@@ -92,12 +91,12 @@ class SkipHistoryTest {
     }
 
     @Test
-    fun skip_history_same_key_overwrite_undo_noop_redo_lww_converges() {
+    fun skip_history_same_key_overwrite_undo_noop_converges() {
         // F11 case (single-replica pin: DocumentSkipHistoryTest."skipHistory overwrite of
-        // an ordinary key undoes as a no-op and redoes by LWW"): c1's skipHistory write
-        // overwrites an ordinary key; undo is a no-op (the reverse op targets an
-        // already-superseded element); redo resurrects the original value by LWW with a
-        // freshly issued ticket. Both must converge once synced to c2.
+        // an ordinary key undoes as a no-op"): c1's skipHistory write overwrites an
+        // ordinary key; undo is skipped as in yorkie-js-sdk (the reverse op targets an
+        // element this replica has seen removed) and leaves nothing to redo. Both
+        // replicas must converge once synced to c2.
         withTwoClientsAndDocuments(syncMode = Manual) { c1, c2, d1, d2, _ ->
             d1.updateAsync { root, _ ->
                 root["k"] = "1"
@@ -112,17 +111,12 @@ class SkipHistoryTest {
             assertJsonContentEquals("""{"k":"bookkeeping"}""", d1.toJson())
             assertJsonContentEquals("""{"k":"bookkeeping"}""", d2.toJson())
 
-            d1.history.undoAsync().await()
-            c1.syncAsync().await()
-            c2.syncAsync().await()
+            d1.history.undoAsync().await().getOrThrow()
+            assertFalse(d1.history.canRedo())
+            c1.syncAsync().await().getOrThrow()
+            c2.syncAsync().await().getOrThrow()
             assertJsonContentEquals("""{"k":"bookkeeping"}""", d1.toJson())
             assertJsonContentEquals("""{"k":"bookkeeping"}""", d2.toJson())
-
-            d1.history.redoAsync().await()
-            c1.syncAsync().await()
-            c2.syncAsync().await()
-            assertJsonContentEquals("""{"k":"1"}""", d1.toJson())
-            assertJsonContentEquals("""{"k":"1"}""", d2.toJson())
         }
     }
 }

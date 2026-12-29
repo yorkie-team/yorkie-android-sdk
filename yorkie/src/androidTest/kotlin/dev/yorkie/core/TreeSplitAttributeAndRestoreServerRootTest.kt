@@ -56,15 +56,16 @@ import org.junit.runner.RunWith
  * #1364 / Go `3891d70d` close only the RECREATE route, not UNREMOVE), not a
  * client defect.
  *
- * [test_restore_under_a_removed_parent_converges_with_the_server_root_under_natural_gc]
- * gives Part B a convergent server-root oracle instead, by placing the
- * [serverRoot] prime (an admin `GetDocuments` call) after BOTH replicas
- * have reported seeing "hello"'s removal (one settling `sync()` round
- * beyond the removal itself) and before `<p>`'s removal is applied. That
- * ordering lets the server's own rebuild purge "hello" ahead of the `<p>`
- * removal, so the server takes the same RECREATE route the clients do, and
- * the restore converges all the way to the server:
- * `server == d1 == d2 == <p></p>`.
+ * [test_restore_under_a_removed_parent_pins_the_server_root_under_natural_gc]
+ * places the [serverRoot] prime (an admin `GetDocuments` call) after BOTH
+ * replicas have reported seeing "hello"'s removal and before `<p>`'s
+ * removal is applied. Up to server 0.7.30 that rebuild purged "hello"
+ * ahead of the `<p>` removal, so the server took the RECREATE route and
+ * converged with the clients on `<p></p>`. Since server 0.7.31
+ * (yorkie#2445) cached and stored builds stay uncollected, so the prime
+ * no longer purges "hello" and the server takes the same still-open F2
+ * UNREMOVE route as above: `<p>hello</p>`, while both clients converge
+ * on `<p></p>`. The test pins that and flips when upstream fixes F2.
  */
 @RunWith(AndroidJUnit4::class)
 class TreeSplitAttributeAndRestoreServerRootTest {
@@ -271,9 +272,9 @@ class TreeSplitAttributeAndRestoreServerRootTest {
             // restore on an unpurged "hello" and d2's undo revives it under
             // <p>, diverging from both clients' empty <p>. Flips when
             // upstream fixes it (see the class KDoc and
-            // [test_restore_under_a_removed_parent_converges_with_the_server_root_under_natural_gc]
-            // below, which gives Part B a convergent server-root oracle
-            // under a schedule that does not race ahead of the server).
+            // [test_restore_under_a_removed_parent_pins_the_server_root_under_natural_gc]
+            // below, which reaches the same route under natural GC since
+            // server 0.7.31).
             val partBServerRoot = serverRoot(documentKey)
             assertTrue(
                 partBServerRoot.contains(
@@ -285,24 +286,20 @@ class TreeSplitAttributeAndRestoreServerRootTest {
     }
 
     /**
-     * Gives Part B a convergent server-root oracle under a NATURAL-GC
-     * schedule (no explicit client-forced `garbageCollect`): the
-     * [serverRoot] prime is placed only after BOTH replicas have reported
-     * seeing "hello"'s removal (one settling `sync()` round beyond the
-     * removal itself), and before `<p>`'s removal is applied. The server
-     * only purges a tombstone once every attached client's own request has
-     * reported having seen it (its min version vector is the minimum over
-     * each client's request vector); placing the prime there lets the
-     * server's own rebuild purge "hello" ahead of the `<p>` removal, so it
-     * takes the same RECREATE route the clients do and the restore
-     * converges all the way to the server's own replayed root:
-     * `server == d1 == d2 == <p></p>`. This is deterministic, not a race --
-     * see the class KDoc for the mechanism and for the still-open F2
-     * UNREMOVE route the sibling test above pins when the schedule races
-     * ahead of the server instead.
+     * Part B under a NATURAL-GC schedule (no explicit client-forced
+     * `garbageCollect`): the [serverRoot] prime is placed only after BOTH
+     * replicas have reported seeing "hello"'s removal, and before `<p>`'s
+     * removal is applied. Up to server 0.7.30 the prime's rebuild purged
+     * "hello" first, so the server took the RECREATE route and converged
+     * with both clients on `<p></p>`. Server 0.7.31 (yorkie#2445) keeps
+     * cached and stored builds uncollected, so "hello" is still there when
+     * the server replays d2's undo and it takes the still-open F2 UNREMOVE
+     * route: `<p>hello</p>`. The clients still converge with each other on
+     * `<p></p>`; the server root is pinned and flips when upstream fixes
+     * F2 (see the class KDoc and the sibling test above).
      */
     @Test
-    fun test_restore_under_a_removed_parent_converges_with_the_server_root_under_natural_gc() {
+    fun test_restore_under_a_removed_parent_pins_the_server_root_under_natural_gc() {
         withTwoClientsAndDocuments(syncMode = Manual) { c1, c2, d1, d2, documentKey ->
             suspend fun sync() {
                 c1.syncAsync().await()
@@ -365,11 +362,18 @@ class TreeSplitAttributeAndRestoreServerRootTest {
             )
             assertJsonContentEquals(d1.toJson(), d2.toJson())
 
-            // The server took the same RECREATE route: it purged "hello"
-            // ahead of the <p> removal, so its own replayed root converges
-            // with both clients instead of reviving "hello" under <p>.
-            assertJsonContentEquals(serverRoot(documentKey), d1.toJson())
-            assertJsonContentEquals(serverRoot(documentKey), d2.toJson())
+            // Pins the still-open F2 UNREMOVE route on the server: since
+            // server 0.7.31 its builds stay uncollected, so it replays d2's
+            // undo on an unpurged "hello" and revives it under <p>, while
+            // both clients converge on an empty <p>. Flips when upstream
+            // fixes F2.
+            val naturalGcServerRoot = serverRoot(documentKey)
+            assertTrue(
+                naturalGcServerRoot.contains(
+                    """{"type":"p","children":[{"type":"text","value":"hello"}]}""",
+                ),
+                naturalGcServerRoot,
+            )
         }
     }
 }

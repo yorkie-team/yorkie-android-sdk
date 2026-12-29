@@ -63,6 +63,10 @@ Presence (cursors, selections, arbitrary metadata) is tracked separately from do
 
 Protobuf definitions live in `yorkie/proto/yorkie/v1/`. Conversion between domain objects and protobuf is in `api/*Converter.kt` files — one per concern (changes, operations, elements, presence, time, version vector).
 
+## Language
+
+Write code comments, docs, commit messages, and PRs in English.
+
 ## Testing Conventions
 
 - **Unit tests** (`yorkie/src/test/`) — cover CRDT logic, converters, and utilities. Use MockK to mock `YorkieService`.

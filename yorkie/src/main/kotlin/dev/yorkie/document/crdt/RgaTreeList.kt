@@ -45,10 +45,20 @@ internal class RgaTreeList : Iterable<RgaTreeList.Node>, GCParent<RgaTreeList.No
         get() = dummyHead.value
 
     /**
-     * Returns the position identity of the last node.
+     * Returns the position identity of the last node, which may be a slot this replica has
+     * seen dead. Not safe as an anchor for a producer: use [lastLiveCreatedAt].
      */
     val lastCreatedAt
         get() = last.positionCreatedAt
+
+    /**
+     * Returns the position identity of the last slot holding a live element, or the dummy
+     * head when there is none. Unlike [lastCreatedAt] it never names a slot this replica has
+     * seen dead, so it is the anchor an append produces: a peer may already have collected a
+     * dead tail slot ("seen implies never referenced again", yorkie#2443).
+     */
+    val lastLiveCreatedAt: TimeTicket
+        get() = ((if (length > 0) getByIndex(length - 1) else null) ?: dummyHead).positionCreatedAt
 
     /**
      * Returns the value of the last live node, skipping bare position nodes
@@ -145,13 +155,18 @@ internal class RgaTreeList : Iterable<RgaTreeList.Node>, GCParent<RgaTreeList.No
     }
 
     /**
-     * Inserts a bare position node (no element) after [prevNode], marked dead at [executedAt].
+     * Inserts a bare position node (no element) after [prevNode], keyed by [executedAt] and
+     * marked dead at [removedAt].
      */
-    private fun insertDeadPositionAfter(prevNode: Node, executedAt: TimeTicket): Node {
+    private fun insertDeadPositionAfter(
+        prevNode: Node,
+        executedAt: TimeTicket,
+        removedAt: TimeTicket,
+    ): Node {
         val anchor = findNextBeforeExecutedAt(prevNode, executedAt)
         val node = Node.create(CrdtPrimitive(null, executedAt), executedAt)
         insertNodeIntoStructures(node, anchor)
-        node.markDead(executedAt)
+        node.markDead(removedAt)
         nodeMapByIndex.updateWeight(node.indexNode)
         return node
     }
@@ -186,11 +201,16 @@ internal class RgaTreeList : Iterable<RgaTreeList.Node>, GCParent<RgaTreeList.No
         }
 
         // LWW loser: superseded by a later move of the same element. Still create a bare
-        // dead position node so the GC pair set is complete.
+        // dead position node so the GC pair set is complete. The slot is dead from birth,
+        // but its removedAt is the move that beat it, not this move: a replica that applied
+        // this move before the winner held the element here until the winner arrived, so
+        // only a version vector covering the winner certifies that every replica sees the
+        // slot dead. Stamping this move's own ticket let a peer collect the slot early and
+        // made replicas disagree on its removedAt (JS v0.7.31, #1580; Go does the same).
         val posMovedAt = entry.posMovedAt
         if (posMovedAt != null && executedAt <= posMovedAt) {
             return RgaTreeListMove(
-                deadNode = insertDeadPositionAfter(prevNode, executedAt),
+                deadNode = insertDeadPositionAfter(prevNode, executedAt, removedAt = posMovedAt),
                 movedDiff = DataSize(data = 0, meta = 0),
             )
         }

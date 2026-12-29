@@ -487,4 +487,29 @@ class RgaTreeListTest {
             append("${it.createdAt.actorID}${if (it.isRemoved) 0 else 1}")
         }
     }
+
+    // Ported from yorkie-js-sdk v0.7.31 (#1580): the slot of a lost concurrent move is dead from
+    // birth, and its removedAt is the move that beat it, whichever order they were applied in.
+    @Test
+    fun `loser slot removedAt is the winning move`() {
+        // loser applied after the winner
+        val list = RgaTreeList()
+        val a = CrdtPrimitive("A", tick(1))
+        val b = CrdtPrimitive("B", tick(2))
+        val c = CrdtPrimitive("C", tick(3))
+        listOf(a, b, c).forEach(list::insert)
+        list.moveAfter(c.createdAt, a.createdAt, tick(6))
+        val loserSlot = list.moveAfter(b.createdAt, a.createdAt, tick(5)).deadNode
+        assertEquals(tick(6), loserSlot?.positionRemovedAt)
+
+        // winner applied after the loser: the loser's slot is the one the winner displaces
+        val other = RgaTreeList()
+        val a2 = CrdtPrimitive("A", tick(1))
+        val b2 = CrdtPrimitive("B", tick(2))
+        val c2 = CrdtPrimitive("C", tick(3))
+        listOf(a2, b2, c2).forEach(other::insert)
+        other.moveAfter(b2.createdAt, a2.createdAt, tick(5))
+        val displaced = other.moveAfter(c2.createdAt, a2.createdAt, tick(6)).deadNode
+        assertEquals(tick(6), displaced?.positionRemovedAt)
+    }
 }

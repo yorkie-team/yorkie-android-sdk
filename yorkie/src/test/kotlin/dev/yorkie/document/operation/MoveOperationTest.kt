@@ -6,7 +6,9 @@ import dev.yorkie.document.crdt.CrdtPrimitive
 import dev.yorkie.document.crdt.CrdtRoot
 import dev.yorkie.document.crdt.ElementRht
 import dev.yorkie.document.time.TimeTicket
+import dev.yorkie.util.totalDataSize
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MoveOperationTest {
@@ -62,5 +64,35 @@ class MoveOperationTest {
         ).execute(root)
 
         assertEquals(emptyList<OperationInfo>(), result.opInfos)
+    }
+
+    // Remote apply path of #1392: a move naming an element this replica already removed must
+    // still apply (unfiltered getByID + accMovedElement), stay out of the live view and top
+    // up the element's gc charge. Only the local producer drops such a move (JS v0.7.31).
+    @Test
+    fun `should apply a remote move of an already-removed element and book it to gc`() {
+        // given — root.arr = [0, 1, 2], element 2 removed
+        val array = CrdtArray(tick(1))
+        val elements = (0..2).map { CrdtPrimitive(it, tick(2L + it)) }
+        elements.forEach { array.insertAfter(array.lastCreatedAt, it) }
+        val rootObject = CrdtObject(TimeTicket.InitialTimeTicket, memberNodes = ElementRht())
+        rootObject.set("arr", array, tick(5))
+        val root = CrdtRoot(rootObject)
+        val removed = array.delete(elements[2].createdAt, tick(6))
+        root.registerRemovedElement(removed)
+        assertEquals("[0,1]", array.toJson())
+        val gcBefore = totalDataSize(root.docSize.gc)
+
+        // when — a remote peer's move of the removed element to the front applies
+        MoveOperation(
+            prevCreatedAt = array.head.createdAt,
+            createdAt = elements[2].createdAt,
+            parentCreatedAt = array.createdAt,
+            executedAt = tick(7),
+        ).execute(root)
+
+        // then — still not live, and the move was booked to gc
+        assertEquals("[0,1]", array.toJson())
+        assertTrue(totalDataSize(root.docSize.gc) > gcBefore)
     }
 }

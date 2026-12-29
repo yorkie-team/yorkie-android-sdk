@@ -1314,8 +1314,19 @@ class ClientPersistenceTest {
         private val inner: DocStore = MemoryDocStore(),
     ) : DocStore {
         var saveAttempts = 0
+
+        // Holds snapshot writes until the test calls releaseSaves() after attach. If the attach
+        // base failed earlier, attach's own catch-up append would already repair the key, and
+        // the test's edit would then be appended to a healthy base instead of repairing it.
+        private val savesReleased = CompletableDeferred<Unit>()
+
+        fun releaseSaves() {
+            savesReleased.complete(Unit)
+        }
+
         override suspend fun load(docKey: String): StoredDoc? = inner.load(docKey)
         override suspend fun saveSnapshot(docKey: String, bytes: ByteArray) {
+            savesReleased.await()
             saveAttempts++
             if (saveAttempts <= failCount) {
                 throw java.io.IOException("snapshot write failed (#$saveAttempts)")
@@ -1355,6 +1366,7 @@ class ClientPersistenceTest {
         client.activateAsync().await()
         val document = Document("repair-after-fail-doc")
         client.attachDocument(document, syncMode = Client.SyncMode.Manual).await()
+        store.releaseSaves()
         awaitPoisoned(logger, 1)
 
         document.updateAsync { root, _ -> root["k"] = 1 }.await()
@@ -1383,6 +1395,7 @@ class ClientPersistenceTest {
             client.activateAsync().await()
             val document = Document("re-poison-doc")
             client.attachDocument(document, syncMode = Client.SyncMode.Manual).await()
+            store.releaseSaves()
             awaitPoisoned(logger, 1)
 
             document.updateAsync { root, _ -> root["k1"] = 1 }.await()

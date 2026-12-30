@@ -25,19 +25,29 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class RevisionTest {
+    private val client = createClient()
+    private val doc = Document(UUID.randomUUID().toString().toDocKey())
+
+    @After
+    fun tearDown() {
+        runBlocking {
+            // A failed detach must not skip the rest of the cleanup.
+            runCatching { client.detachDocument(doc).await() }
+            runCatching { client.deactivateAsync().await() }
+            doc.close()
+            client.close()
+        }
+    }
 
     @Test
     fun can_create_a_revision_and_list_revisions() {
         runBlocking {
-            val client = createClient()
-            val key = UUID.randomUUID().toString().toDocKey()
-            val doc = Document(key)
-
             client.activateAsync().await()
             client.attachDocument(doc, syncMode = Manual).await()
 
@@ -76,20 +86,12 @@ class RevisionTest {
             val labels = revisions.map { it.label }.toSet()
             assertTrue("v1.0" in labels)
             assertTrue("v2.0" in labels)
-
-            client.detachDocument(doc).await()
-            client.deactivateAsync().await()
-            doc.close()
-            client.close()
         }
     }
 
     @Test
     fun records_the_server_seq_and_epoch_a_revision_was_taken_at() {
         runBlocking {
-            val client = createClient()
-            val doc = Document(UUID.randomUUID().toString().toDocKey())
-
             client.activateAsync().await()
             client.attachDocument(doc, syncMode = Manual).await()
 
@@ -111,21 +113,12 @@ class RevisionTest {
             val listed = client.listRevisions(doc, pageSize = 1).await().single()
             assertEquals(rev2.serverSeq, listed.serverSeq)
             assertEquals(rev2.epoch, listed.epoch)
-
-            client.detachDocument(doc).await()
-            client.deactivateAsync().await()
-            doc.close()
-            client.close()
         }
     }
 
     @Test
     fun can_paginate_revisions() {
         runBlocking {
-            val client = createClient()
-            val key = UUID.randomUUID().toString().toDocKey()
-            val doc = Document(key)
-
             client.activateAsync().await()
             client.attachDocument(doc, syncMode = Manual).await()
 
@@ -145,21 +138,12 @@ class RevisionTest {
             val secondPage = client.listRevisions(doc, pageSize = 3, offset = 3).await()
             // then
             assertEquals(2, secondPage.size)
-
-            client.detachDocument(doc).await()
-            client.deactivateAsync().await()
-            doc.close()
-            client.close()
         }
     }
 
     @Test
     fun can_retrieve_a_specific_revision_by_id() {
         runBlocking {
-            val client = createClient()
-            val key = UUID.randomUUID().toString().toDocKey()
-            val doc = Document(key)
-
             client.activateAsync().await()
             client.attachDocument(doc, syncMode = Manual).await()
 
@@ -203,21 +187,12 @@ class RevisionTest {
 
             // then — the two snapshots differ
             assertTrue(retRev1.snapshot != retRev2.snapshot)
-
-            client.detachDocument(doc).await()
-            client.deactivateAsync().await()
-            doc.close()
-            client.close()
         }
     }
 
     @Test
     fun can_restore_document_to_a_revision() {
         runBlocking {
-            val client = createClient()
-            val key = UUID.randomUUID().toString().toDocKey()
-            val doc = Document(key)
-
             client.activateAsync().await()
             client.attachDocument(doc, syncMode = Manual).await()
 
@@ -243,11 +218,6 @@ class RevisionTest {
 
             // then — document content matches the snapshot
             assertJsonContentEquals("""{"k1":"v1","k2":"v2"}""", doc.toJson())
-
-            client.detachDocument(doc).await()
-            client.deactivateAsync().await()
-            doc.close()
-            client.close()
         }
     }
 

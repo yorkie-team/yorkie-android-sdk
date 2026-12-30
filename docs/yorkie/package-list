@@ -113,11 +113,13 @@ $dokka.location:dev.yorkie.core/ResourceStatus/entries/#/PointingToDeclaration/
 $dokka.location:dev.yorkie.core/ResourceStatus/valueOf/#kotlin.String/PointingToDeclaration/yorkie/dev.yorkie.core/-resource-status/value-of.html
 $dokka.location:dev.yorkie.core/ResourceStatus/values/#/PointingToDeclaration/yorkie/dev.yorkie.core/-resource-status/values.html
 $dokka.location:dev.yorkie.core/RevisionSummary///PointingToDeclaration/yorkie/dev.yorkie.core/-revision-summary/index.html
-$dokka.location:dev.yorkie.core/RevisionSummary/RevisionSummary/#kotlin.String#kotlin.String#kotlin.String#kotlin.String#java.util.Date/PointingToDeclaration/yorkie/dev.yorkie.core/-revision-summary/-revision-summary.html
+$dokka.location:dev.yorkie.core/RevisionSummary/RevisionSummary/#kotlin.String#kotlin.String#kotlin.String#kotlin.String#java.util.Date#kotlin.Long#kotlin.Long/PointingToDeclaration/yorkie/dev.yorkie.core/-revision-summary/-revision-summary.html
 $dokka.location:dev.yorkie.core/RevisionSummary/createdAt/#/PointingToDeclaration/yorkie/dev.yorkie.core/-revision-summary/created-at.html
 $dokka.location:dev.yorkie.core/RevisionSummary/description/#/PointingToDeclaration/yorkie/dev.yorkie.core/-revision-summary/description.html
+$dokka.location:dev.yorkie.core/RevisionSummary/epoch/#/PointingToDeclaration/yorkie/dev.yorkie.core/-revision-summary/epoch.html
 $dokka.location:dev.yorkie.core/RevisionSummary/id/#/PointingToDeclaration/yorkie/dev.yorkie.core/-revision-summary/id.html
 $dokka.location:dev.yorkie.core/RevisionSummary/label/#/PointingToDeclaration/yorkie/dev.yorkie.core/-revision-summary/label.html
+$dokka.location:dev.yorkie.core/RevisionSummary/serverSeq/#/PointingToDeclaration/yorkie/dev.yorkie.core/-revision-summary/server-seq.html
 $dokka.location:dev.yorkie.core/RevisionSummary/snapshot/#/PointingToDeclaration/yorkie/dev.yorkie.core/-revision-summary/snapshot.html
 $dokka.location:dev.yorkie.core/SessionLock///PointingToDeclaration/yorkie/dev.yorkie.core/-session-lock/index.html
 $dokka.location:dev.yorkie.core/SessionLock/acquire/#kotlin.String/PointingToDeclaration/yorkie/dev.yorkie.core/-session-lock/acquire.html

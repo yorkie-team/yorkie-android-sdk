@@ -23,7 +23,7 @@ import java.util.Date
  * Stores a snapshot of document content at a specific point in time,
  * enabling rollback, audit, and version history tracking.
  */
-public data class RevisionSummary(
+public data class RevisionSummary @JvmOverloads constructor(
     /** Unique identifier of the revision. */
     val id: String,
     /** User-friendly name for this revision. */
@@ -34,4 +34,21 @@ public data class RevisionSummary(
     val snapshot: String,
     /** Time when this revision was created. */
     val createdAt: Date,
+    /**
+     * Server sequence of the last change included in this revision's snapshot. Together with
+     * [epoch], it anchors the revision in the document's change history: changes after this
+     * revision are those with a larger server sequence within the same [epoch].
+     *
+     * It is 0 for revisions created by a server older than v0.7.32, which did not record the
+     * anchor.
+     */
+    val serverSeq: Long = 0,
+    /**
+     * Compaction epoch of the document when this revision was taken. A [serverSeq] is only
+     * meaningful within its epoch: once the document is compacted, the epoch changes and the
+     * history before it is gone.
+     *
+     * It is 0 for revisions created by a server older than v0.7.32.
+     */
+    val epoch: Long = 0,
 )

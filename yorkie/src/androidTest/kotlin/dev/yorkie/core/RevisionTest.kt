@@ -85,6 +85,41 @@ class RevisionTest {
     }
 
     @Test
+    fun records_the_server_seq_and_epoch_a_revision_was_taken_at() {
+        runBlocking {
+            val client = createClient()
+            val doc = Document(UUID.randomUUID().toString().toDocKey())
+
+            client.activateAsync().await()
+            client.attachDocument(doc, syncMode = Manual).await()
+
+            doc.updateAsync { root, _ -> root["k1"] = "v1" }.await()
+            client.syncAsync().await()
+            val rev1 = client.createRevision(doc, "v1.0").await()
+
+            doc.updateAsync { root, _ -> root["k2"] = "v2" }.await()
+            client.syncAsync().await()
+            val rev2 = client.createRevision(doc, "v2.0").await()
+
+            // The anchor is the server_seq of the state each revision snapshots, so a later
+            // revision sits further along the same epoch.
+            assertTrue(rev1.serverSeq > 0)
+            assertTrue(rev2.serverSeq > rev1.serverSeq)
+            assertEquals(doc.epoch, rev1.epoch)
+            assertEquals(rev1.epoch, rev2.epoch)
+
+            val listed = client.listRevisions(doc, pageSize = 1).await().single()
+            assertEquals(rev2.serverSeq, listed.serverSeq)
+            assertEquals(rev2.epoch, listed.epoch)
+
+            client.detachDocument(doc).await()
+            client.deactivateAsync().await()
+            doc.close()
+            client.close()
+        }
+    }
+
+    @Test
     fun can_paginate_revisions() {
         runBlocking {
             val client = createClient()

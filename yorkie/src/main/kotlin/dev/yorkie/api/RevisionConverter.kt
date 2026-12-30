@@ -30,5 +30,7 @@ internal fun PbRevisionSummary.toRevisionSummary(): RevisionSummary {
         description = description,
         snapshot = snapshot,
         createdAt = if (hasCreatedAt()) Date(createdAt.seconds * 1_000) else Date(),
+        serverSeq = serverSeq,
+        epoch = epoch,
     )
 }

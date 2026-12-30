@@ -51,4 +51,25 @@ public data class RevisionSummary @JvmOverloads constructor(
      * It is 0 for revisions created by a server older than v0.7.32.
      */
     val epoch: Long = 0,
-)
+) {
+    /**
+     * Keeps the `copy` of releases before v0.7.32, and its `copy$default`, for callers compiled
+     * against them. It is hidden from source, where the generated `copy` is used.
+     */
+    @Deprecated("Kept for binary compatibility.", level = DeprecationLevel.HIDDEN)
+    public fun copy(
+        id: String = this.id,
+        label: String = this.label,
+        description: String = this.description,
+        snapshot: String = this.snapshot,
+        createdAt: Date = this.createdAt,
+    ): RevisionSummary = copy(
+        id = id,
+        label = label,
+        description = description,
+        snapshot = snapshot,
+        createdAt = createdAt,
+        serverSeq = serverSeq,
+        epoch = epoch,
+    )
+}

@@ -7,8 +7,8 @@ import dev.yorkie.api.reissueOperations
 import dev.yorkie.api.snapshotToBytes
 import dev.yorkie.api.toByteString
 import dev.yorkie.api.toChangeID
-import dev.yorkie.api.toChanges
 import dev.yorkie.api.toPBChanges
+import dev.yorkie.api.toPendingChanges
 import dev.yorkie.api.toPersistedChanges
 import dev.yorkie.api.toSnapshot
 import dev.yorkie.api.v1.changePack
@@ -19,12 +19,17 @@ import dev.yorkie.document.Document.Event.DocumentStatusChanged
 import dev.yorkie.document.Document.Event.PresenceChanged
 import dev.yorkie.document.Document.Event.PresenceChanged.MyPresence
 import dev.yorkie.document.Document.Event.PresenceChanged.Others
+import dev.yorkie.document.change.CHANGE_EVENTS_CAPABILITY
 import dev.yorkie.document.change.Change
 import dev.yorkie.document.change.ChangeContext
+import dev.yorkie.document.change.ChangeEvent
+import dev.yorkie.document.change.ChangeEventInput
 import dev.yorkie.document.change.ChangeExecutionResult
 import dev.yorkie.document.change.ChangeID
 import dev.yorkie.document.change.ChangePack
 import dev.yorkie.document.change.CheckPoint
+import dev.yorkie.document.change.UpdateOptions
+import dev.yorkie.document.change.toChangeEvents
 import dev.yorkie.document.crdt.CrdtObject
 import dev.yorkie.document.crdt.CrdtRoot
 import dev.yorkie.document.crdt.CrdtTreeNodeID
@@ -64,8 +69,10 @@ import dev.yorkie.util.Logger.Companion.logDebug
 import dev.yorkie.util.Logger.Companion.logError
 import dev.yorkie.util.OperationResult
 import dev.yorkie.util.YorkieException
+import dev.yorkie.util.YorkieException.Code.ErrDocumentNotAttached
 import dev.yorkie.util.YorkieException.Code.ErrDocumentRemoved
 import dev.yorkie.util.YorkieException.Code.ErrInvalidArgument
+import dev.yorkie.util.YorkieException.Code.ErrUnimplemented
 import dev.yorkie.util.checkYorkieError
 import dev.yorkie.util.createSingleThreadDispatcher
 import dev.yorkie.util.totalDocSize
@@ -305,6 +312,14 @@ public class Document(
     private var presencePatchable = false
 
     /**
+     * Whether the last pack the server returned advertised the `change-events` capability. A
+     * server without it drops a change's events silently, so [updateAsync] refuses them unless
+     * this is set. See [supportsChangeEvents].
+     */
+    @Volatile
+    private var changeEventsSupported = false
+
+    /**
      * Whether the server is holding a base for this actor's presence to
      * fold a patch into -- a full Put recorded since the last thing that
      * left it without one. [canPatchPresence] requires both this and
@@ -465,6 +480,52 @@ public class Document(
     }
 
     /**
+     * Learns whether the server that returned [pack] delivers a change's events. Absence means
+     * unsupported, so a reply from an older server during a rolling upgrade turns it off.
+     */
+    private fun learnChangeEventsCapability(pack: ChangePack) {
+        changeEventsSupported = pack.hasCapability(CHANGE_EVENTS_CAPABILITY)
+    }
+
+    /**
+     * Whether [updateAsync] can attach events to a change: the document is attached, and the
+     * server it is attached to advertises the `change-events` capability.
+     *
+     * It describes the last pack the server returned, so it does not promise delivery: events
+     * queued before the server loses the capability are dropped silently when they are pushed.
+     */
+    public fun supportsChangeEvents(): Boolean =
+        status == ResourceStatus.Attached && changeEventsSupported
+
+    /**
+     * Checks the events of an update before anything is applied -- their limits, and that the
+     * server this document is attached to delivers them -- and serializes their payloads.
+     */
+    private fun prepareChangeEvents(inputs: List<ChangeEventInput>): List<ChangeEvent> {
+        val events = inputs.toChangeEvents()
+        if (events.isEmpty()) {
+            return events
+        }
+        checkYorkieError(
+            status == ResourceStatus.Attached,
+            YorkieException(
+                ErrDocumentNotAttached,
+                "document($key) is not attached: change events need a server that " +
+                    "advertises the \"$CHANGE_EVENTS_CAPABILITY\" capability",
+            ),
+        )
+        checkYorkieError(
+            changeEventsSupported,
+            YorkieException(
+                ErrUnimplemented,
+                "the server does not advertise the \"$CHANGE_EVENTS_CAPABILITY\" capability, " +
+                    "so it would drop change events",
+            ),
+        )
+        return events
+    }
+
+    /**
      * State-derived `needsHeal`: true exactly when the server no longer
      * advertises the capability but the last thing this document committed
      * locally was a Patch. A server at v0.7.24 or earlier does not reject a
@@ -526,6 +587,9 @@ public class Document(
      */
     private fun resetPresenceStateForRestore() {
         presencePatchable = false
+        // Not presence state, but unknown again for the same reason: no pack has landed in
+        // this session.
+        changeEventsSupported = false
         presenceBaseSent = false
         presencePatchSent = localChanges.any { it.hasPresenceChange }
     }
@@ -810,7 +874,32 @@ public class Document(
         message: String? = null,
         skipHistory: Boolean,
         updater: suspend (root: JsonObject, presence: DocPresence) -> Unit,
+    ): Deferred<OperationResult> =
+        updateAsync(UpdateOptions(message = message, skipHistory = skipHistory), updater)
+
+    /**
+     * Executes the given [updater] to update this document, with the given [options].
+     *
+     * [UpdateOptions.events] are app-defined notices that a server with the `change-events`
+     * capability delivers through the project's event webhook once it stores the change; check
+     * [supportsChangeEvents] first. Events are validated, and the capability checked, before
+     * the updater runs, so a refused call leaves the document untouched. Undoing or redoing the
+     * change does not send them again. The returned [Deferred] fails with
+     * [YorkieException.Code.ErrInvalidArgument] when an event breaks a limit or the updater
+     * recorded no change to carry the events, [YorkieException.Code.ErrDocumentNotAttached]
+     * when the document is not attached, and [YorkieException.Code.ErrUnimplemented] when the
+     * server does not deliver events.
+     *
+     * Delivery is best effort. The capability is checked when the change is made, not when it
+     * is pushed: if the server loses it in between (a downgrade, or a mixed cluster during a
+     * rollout), the queued events are dropped silently.
+     */
+    public fun updateAsync(
+        options: UpdateOptions,
+        updater: suspend (root: JsonObject, presence: DocPresence) -> Unit,
     ): Deferred<OperationResult> {
+        val message = options.message
+        val skipHistory = options.skipHistory
         return scope.async {
             checkYorkieError(
                 status != ResourceStatus.Removed,
@@ -820,12 +909,14 @@ public class Document(
             // (D3) -- see ensureMintableAtEntry's doc for why the ENTRY check alone is
             // not enough; the captured generation is re-checked at the append below.
             val mintGenerationAtEntry = ensureMintableAtEntry()
+            val events = prepareChangeEvents(options.events)
 
             val clone = ensureClone()
             val context = ChangeContext(
                 prevId = changeID,
                 root = clone.root,
                 message = message,
+                events = events,
             )
             val actorID = changeID.actor
             // D2 (backlog 019, spec 038_sync-js-sdk-v0725-pre-attach-reissue):
@@ -909,6 +1000,16 @@ public class Document(
             }
 
             if (!context.hasChange) {
+                // Events ride on the change that carries them. An updater that recorded
+                // nothing would leave them with no change to go out on, and dropping them
+                // silently would let the app believe they were sent.
+                if (events.isNotEmpty()) {
+                    this@Document.clone = null
+                    throw YorkieException(
+                        ErrInvalidArgument,
+                        "change events need a change: the updater recorded nothing",
+                    )
+                }
                 return@async result
             }
             // The updater is a suspend lambda (above): a pass already past the entry
@@ -1649,6 +1750,11 @@ public class Document(
         // D3 (spec 040): the very first statement, strictly before the try block's own
         // suspensions (applySnapshot/applyChanges) -- see learnPresenceCapability's doc.
         learnPresenceCapability(pack)
+        // Learned before applying too: applying notifies subscribers, and one of them may call
+        // updateAsync with events, so it must see this pack's answer rather than the last one.
+        // A pack that fails to apply leaves the previous answer in place.
+        val previousChangeEventsSupported = changeEventsSupported
+        learnChangeEventsCapability(pack)
         try {
             if (pack.hasSnapshot) {
                 applySnapshot(
@@ -1661,8 +1767,10 @@ public class Document(
                 removePushedLocalChanges(pack.checkPoint.clientSeq)
             }
         } catch (err: CancellationException) {
+            changeEventsSupported = previousChangeEventsSupported
             throw err
         } catch (err: Throwable) {
+            changeEventsSupported = previousChangeEventsSupported
             // When `err` is a ChangeApplyError, its own changeID/opIndex/operation are
             // payload-safe (never the cause's message) and name which change/operation
             // is stuck, so they are logged alongside the root failure's class name.
@@ -1720,6 +1828,7 @@ public class Document(
             // metadata learned the same as applyChangePack's, and a push whose reply
             // dropped the capability is exactly the case that needs the tail heal below.
             learnPresenceCapability(pack)
+            learnChangeEventsCapability(pack)
             removePushedLocalChanges(pack.checkPoint.clientSeq)
             checkPoint = checkPoint.forward(
                 CheckPoint(checkPoint.serverSeq, pack.checkPoint.clientSeq),
@@ -3285,7 +3394,7 @@ public class Document(
 
                     doc.localChanges.clear()
                     doc.localChanges.addAll(
-                        PBChangePack.parseFrom(blobs[3]).changesList.toChanges(),
+                        PBChangePack.parseFrom(blobs[3]).changesList.toPendingChanges(),
                     )
 
                     // A missing epoch blob (legacy four-blob envelope) decodes as 0.

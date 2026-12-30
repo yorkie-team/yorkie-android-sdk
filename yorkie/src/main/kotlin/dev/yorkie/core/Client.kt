@@ -1100,6 +1100,10 @@ public class Client(
      * Activates this [Client]. That is, it registers itself to the server
      * and receives a unique ID from the server. The given ID is used to
      * distinguish different clients.
+     *
+     * If the server refuses the auth token, [Options.fetchAuthToken] is asked for a new one and
+     * the request is sent once more. A second refusal, or an error from
+     * [Options.fetchAuthToken], is returned as the failure; see [isRetryableError].
      */
     public fun activateAsync(): Deferred<OperationResult> {
         return scope.async {
@@ -1107,19 +1111,30 @@ public class Client(
                 return@async SUCCESS
             }
 
-            val activateResponse = service.activateClient(
-                request = ActivateClientRequest.newBuilder()
-                    .setClientKey(options.key)
-                    .putAllMetadata(options.metadata)
-                    .build(),
-                headers = projectBasedRequestHeader,
-            ).getOrElse {
+            val request = ActivateClientRequest.newBuilder()
+                .setClientKey(options.key)
+                .putAllMetadata(options.metadata)
+                .build()
+            var handledFailure: Throwable? = null
+            val activateResponse = retryAfterTokenRefresh(
+                // There is no session to lose yet: nothing of it is set until ActivateClient
+                // answers.
+                ensureOwnsSession = {},
+                onHandled = { handledFailure = it },
+            ) { extraHeaders ->
+                service.activateClient(
+                    request = request,
+                    headers = projectBasedRequestHeader + extraHeaders,
+                )
+            }.getOrElse {
                 ensureActive()
-                handleConnectException(it) { exception ->
-                    if (errorCodeOf(exception) == ErrUnauthenticated.codeString) {
-                        shouldRefreshToken = true
+                if (it !== handledFailure) {
+                    handleConnectException(it) { exception ->
+                        if (errorCodeOf(exception) == ErrUnauthenticated.codeString) {
+                            shouldRefreshToken = true
+                        }
+                        deactivateInternal()
                     }
-                    deactivateInternal()
                 }
                 // activate is a one-shot call site -- a rejecting injector throws
                 // from the interceptor, wrapped by connect-kotlin into
@@ -1405,7 +1420,8 @@ public class Client(
     /**
      * Runs [send] and, when [Options.fetchAuthToken] is set and the answer is
      * [ErrUnauthenticated], resends it exactly once under a refreshed token. Ports JS
-     * `retryAfterTokenRefresh` (`b3d45dc2b`, #1565), used by `attachDocument` only.
+     * `retryAfterTokenRefresh` (`b3d45dc2b`, #1565; `activate` since #1595), used by
+     * [activateAsync] and `attachDocument` only.
      *
      * Android's interceptor asks the injector on every request, so the "refresh" JS does by
      * calling `refreshAuthToken` is, here, the resend carrying [FORCE_REFRESH_HEADER] (passed to

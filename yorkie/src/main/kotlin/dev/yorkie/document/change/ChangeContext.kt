@@ -18,6 +18,7 @@ internal class ChangeContext(
     val prevId: ChangeID,
     val root: CrdtRoot,
     val message: String? = null,
+    val events: List<ChangeEvent> = emptyList(),
 ) {
     var presenceChange: PresenceChange? = null
 
@@ -110,6 +111,7 @@ internal class ChangeContext(
             operations = operations,
             presenceChange = presenceChange,
             message = message,
+            events = events,
         )
     }
 

@@ -2,10 +2,12 @@ package dev.yorkie.api
 
 import com.google.protobuf.ByteString
 import dev.yorkie.api.v1.change
+import dev.yorkie.api.v1.changeEvent
 import dev.yorkie.api.v1.changeID
 import dev.yorkie.api.v1.changePack
 import dev.yorkie.api.v1.checkpoint
 import dev.yorkie.document.change.Change
+import dev.yorkie.document.change.ChangeEvent
 import dev.yorkie.document.change.ChangeID
 import dev.yorkie.document.change.ChangePack
 import dev.yorkie.document.change.CheckPoint
@@ -19,6 +21,10 @@ internal typealias PBChangeID = dev.yorkie.api.v1.ChangeID
 internal typealias PBCheckPoint = dev.yorkie.api.v1.Checkpoint
 internal typealias PBChangePack = dev.yorkie.api.v1.ChangePack
 
+/**
+ * Decodes a change the server returned. Its `events` are left out on purpose: they belong to the
+ * actor that pushed them, and a server never returns them. See [toPendingChange].
+ */
 internal fun PBChange.toChange(): Change {
     return Change(
         id.toChangeID(),
@@ -32,6 +38,15 @@ internal fun List<PBChange>.toChanges(): List<Change> {
     return map { it.toChange() }
 }
 
+/**
+ * Decodes a change this client persisted and may still have to push, so unlike [toChange] it
+ * keeps the change's `events`.
+ */
+internal fun PBChange.toPendingChange(): Change =
+    toChange().copy(events = eventsList.map { ChangeEvent(it.type, it.payload) })
+
+internal fun List<PBChange>.toPendingChanges(): List<Change> = map { it.toPendingChange() }
+
 internal fun Change.toPBChange(): PBChange {
     val change = this
     return change {
@@ -41,6 +56,14 @@ internal fun Change.toPBChange(): PBChange {
         change.presenceChange?.let {
             presenceChange = it.toPBPresenceChange()
         }
+        events.addAll(
+            change.events.map {
+                changeEvent {
+                    type = it.type
+                    payload = it.payload
+                }
+            },
+        )
     }
 }
 
@@ -171,5 +194,5 @@ internal fun ByteArray.toStoredChange(): Change {
         isNotEmpty(),
         YorkieException(ErrInvalidArgument, "corrupt stored change: zero-length bytes"),
     )
-    return PBChange.parseFrom(this).toChange()
+    return PBChange.parseFrom(this).toPendingChange()
 }

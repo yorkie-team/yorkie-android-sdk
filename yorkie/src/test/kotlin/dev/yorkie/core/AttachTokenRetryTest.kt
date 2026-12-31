@@ -5,18 +5,22 @@ import com.connectrpc.Code
 import com.connectrpc.ConnectException
 import com.connectrpc.Headers
 import com.connectrpc.ResponseMessage
+import com.google.rpc.ErrorInfo
 import dev.yorkie.api.v1.AttachDocumentResponse
 import dev.yorkie.core.MockYorkieService.Companion.TEST_KEY
 import dev.yorkie.document.Document
+import dev.yorkie.util.YorkieException.Code.ErrDocumentAlreadyAttached
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
+import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.spyk
 import io.mockk.unmockkStatic
 import java.util.Collections
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -216,6 +220,45 @@ class AttachTokenRetryTest {
             client.close()
         }
     }
+
+    @Test
+    fun `attach returns the injector's rejection as is when it reads like a server refusal`() =
+        runTest {
+            runBlocking {
+                val service = spyk(MockYorkieService())
+                val client = newClient(service)
+                client.activateAsync().await()
+                // A token API that is itself a Connect service can answer with any code. Taken for
+                // the server's, this one would become a YorkieException, which is not retryable.
+                val rejection = mockk<ConnectException>(relaxed = true) {
+                    every { code } returns Code.FAILED_PRECONDITION
+                    every { unpackedDetails(ErrorInfo::class) } returns listOf(
+                        ErrorInfo.newBuilder()
+                            .putMetadata("code", ErrDocumentAlreadyAttached.codeString)
+                            .build(),
+                    )
+                }
+                markInjectorError(rejection)
+                coEvery { service.attachDocument(any(), any()) } returns failure(
+                    ConnectException(
+                        Code.UNKNOWN,
+                        exception = AuthTokenInjectorException(rejection),
+                    ),
+                )
+
+                val error = client.attachDocument(
+                    Document("attach-injector-already-attached"),
+                    syncMode = Client.SyncMode.Manual,
+                    disablePresence = true,
+                ).await().exceptionOrNull()
+
+                assertSame(rejection, error)
+                assertTrue(isRetryableError(rejection))
+
+                client.deactivateAsync().await()
+                client.close()
+            }
+        }
 
     @Test
     fun `attach does not resend a 401 when no token injector is configured`() = runTest {

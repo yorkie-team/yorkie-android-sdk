@@ -27,6 +27,12 @@ public data class Change internal constructor(
     internal val operations: List<Operation>,
     internal val presenceChange: PresenceChange? = null,
     internal val message: String? = null,
+    /**
+     * The app-defined events attached to this change, which the server delivers through the
+     * event webhook and never returns. A change pulled from the server, and one an undo or a
+     * redo produced, carries none.
+     */
+    internal val events: List<ChangeEvent> = emptyList(),
 ) {
 
     /**

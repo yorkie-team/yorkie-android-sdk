@@ -9,6 +9,7 @@ $dokka.location:dev.yorkie.api//fromSchemaRules/kotlin.collections.List[[Error t
 $dokka.location:dev.yorkie.api//hexToBytes/#kotlin.String/PointingToDeclaration/yorkie/dev.yorkie.api/hex-to-bytes.html
 $dokka.location:dev.yorkie.api//uint8ArrayToBase64/#kotlin.ByteArray/PointingToDeclaration/yorkie/dev.yorkie.api/uint8-array-to-base64.html
 $dokka.location:dev.yorkie.core////PointingToDeclaration/yorkie/dev.yorkie.core/index.html
+$dokka.location:dev.yorkie.core//isRetryableError/#kotlin.Throwable/PointingToDeclaration/yorkie/dev.yorkie.core/is-retryable-error.html
 $dokka.location:dev.yorkie.core/Attachable///PointingToDeclaration/yorkie/dev.yorkie.core/-attachable/index.html
 $dokka.location:dev.yorkie.core/Attachable/applyStatus/#dev.yorkie.core.ResourceStatus/PointingToDeclaration/yorkie/dev.yorkie.core/-attachable/apply-status.html
 $dokka.location:dev.yorkie.core/Attachable/getKey/#/PointingToDeclaration/yorkie/dev.yorkie.core/-attachable/get-key.html
@@ -140,6 +141,10 @@ $dokka.location:dev.yorkie.core/WatchJobHolder/job/#/PointingToDeclaration/york
 $dokka.location:dev.yorkie.core/WatchJobHolder/key/#/PointingToDeclaration/yorkie/dev.yorkie.core/-watch-job-holder/key.html
 $dokka.location:dev.yorkie.document.change////PointingToDeclaration/yorkie/dev.yorkie.document.change/index.html
 $dokka.location:dev.yorkie.document.change/Change///PointingToDeclaration/yorkie/dev.yorkie.document.change/-change/index.html
+$dokka.location:dev.yorkie.document.change/ChangeEventInput///PointingToDeclaration/yorkie/dev.yorkie.document.change/-change-event-input/index.html
+$dokka.location:dev.yorkie.document.change/ChangeEventInput/ChangeEventInput/#kotlin.String#kotlin.Any?/PointingToDeclaration/yorkie/dev.yorkie.document.change/-change-event-input/-change-event-input.html
+$dokka.location:dev.yorkie.document.change/ChangeEventInput/payload/#/PointingToDeclaration/yorkie/dev.yorkie.document.change/-change-event-input/payload.html
+$dokka.location:dev.yorkie.document.change/ChangeEventInput/type/#/PointingToDeclaration/yorkie/dev.yorkie.document.change/-change-event-input/type.html
 $dokka.location:dev.yorkie.document.change/ChangeID.Companion///PointingToDeclaration/yorkie/dev.yorkie.document.change/-change-i-d/-companion/index.html
 $dokka.location:dev.yorkie.document.change/ChangeID.Companion/InitialChangeID/#/PointingToDeclaration/yorkie/dev.yorkie.document.change/-change-i-d/-companion/-initial-change-i-d.html
 $dokka.location:dev.yorkie.document.change/ChangeID///PointingToDeclaration/yorkie/dev.yorkie.document.change/-change-i-d/index.html
@@ -158,6 +163,11 @@ $dokka.location:dev.yorkie.document.change/ChangeID/syncClocks/#dev.yorkie.docum
 $dokka.location:dev.yorkie.document.change/ChangeID/syncLamport/#dev.yorkie.document.change.ChangeID/PointingToDeclaration/yorkie/dev.yorkie.document.change/-change-i-d/sync-lamport.html
 $dokka.location:dev.yorkie.document.change/ChangeID/syncLamport/#kotlin.Long/PointingToDeclaration/yorkie/dev.yorkie.document.change/-change-i-d/sync-lamport.html
 $dokka.location:dev.yorkie.document.change/ChangeID/versionVector/#/PointingToDeclaration/yorkie/dev.yorkie.document.change/-change-i-d/version-vector.html
+$dokka.location:dev.yorkie.document.change/UpdateOptions///PointingToDeclaration/yorkie/dev.yorkie.document.change/-update-options/index.html
+$dokka.location:dev.yorkie.document.change/UpdateOptions/UpdateOptions/#kotlin.String?#kotlin.collections.List[dev.yorkie.document.change.ChangeEventInput]#kotlin.Boolean/PointingToDeclaration/yorkie/dev.yorkie.document.change/-update-options/-update-options.html
+$dokka.location:dev.yorkie.document.change/UpdateOptions/events/#/PointingToDeclaration/yorkie/dev.yorkie.document.change/-update-options/events.html
+$dokka.location:dev.yorkie.document.change/UpdateOptions/message/#/PointingToDeclaration/yorkie/dev.yorkie.document.change/-update-options/message.html
+$dokka.location:dev.yorkie.document.change/UpdateOptions/skipHistory/#/PointingToDeclaration/yorkie/dev.yorkie.document.change/-update-options/skip-history.html
 $dokka.location:dev.yorkie.document.crdt////PointingToDeclaration/yorkie/dev.yorkie.document.crdt/index.html
 $dokka.location:dev.yorkie.document.crdt/CrdtElement///PointingToDeclaration/yorkie/dev.yorkie.document.crdt/-crdt-element/index.html
 $dokka.location:dev.yorkie.document.crdt/CrdtElement/CrdtElement/#/PointingToDeclaration/yorkie/dev.yorkie.document.crdt/-crdt-element/-crdt-element.html
@@ -853,8 +863,10 @@ $dokka.location:dev.yorkie.document/Document/publishEvent/#dev.yorkie.document.D
 $dokka.location:dev.yorkie.document/Document/setActor/#kotlin.String/PointingToDeclaration/yorkie/dev.yorkie.document/-document/set-actor.html
 $dokka.location:dev.yorkie.document/Document/setMaxSizePerDocument/#kotlin.Int/PointingToDeclaration/yorkie/dev.yorkie.document/-document/set-max-size-per-document.html
 $dokka.location:dev.yorkie.document/Document/setSchemaRules/#kotlin.collections.List[dev.yorkie.document.schema.Rule]/PointingToDeclaration/yorkie/dev.yorkie.document/-document/set-schema-rules.html
+$dokka.location:dev.yorkie.document/Document/supportsChangeEvents/#/PointingToDeclaration/yorkie/dev.yorkie.document/-document/supports-change-events.html
 $dokka.location:dev.yorkie.document/Document/toBytes/#/PointingToDeclaration/yorkie/dev.yorkie.document/-document/to-bytes.html
 $dokka.location:dev.yorkie.document/Document/toJson/#/PointingToDeclaration/yorkie/dev.yorkie.document/-document/to-json.html
+$dokka.location:dev.yorkie.document/Document/updateAsync/#dev.yorkie.document.change.UpdateOptions#kotlin.coroutines.SuspendFunction2[dev.yorkie.document.json.JsonObject,dev.yorkie.document.presence.DocPresence,kotlin.Unit]/PointingToDeclaration/yorkie/dev.yorkie.document/-document/update-async.html
 $dokka.location:dev.yorkie.document/Document/updateAsync/#kotlin.String?#kotlin.Boolean#kotlin.coroutines.SuspendFunction2[dev.yorkie.document.json.JsonObject,dev.yorkie.document.presence.DocPresence,kotlin.Unit]/PointingToDeclaration/yorkie/dev.yorkie.document/-document/update-async.html
 $dokka.location:dev.yorkie.document/Document/updateAsync/#kotlin.String?#kotlin.coroutines.SuspendFunction2[dev.yorkie.document.json.JsonObject,dev.yorkie.document.presence.DocPresence,kotlin.Unit]/PointingToDeclaration/yorkie/dev.yorkie.document/-document/update-async.html
 $dokka.location:dev.yorkie.document/RgaTreeSplitNodeIDStruct///PointingToDeclaration/yorkie/dev.yorkie.document/-rga-tree-split-node-i-d-struct/index.html

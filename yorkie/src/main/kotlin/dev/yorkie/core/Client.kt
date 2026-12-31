@@ -3126,9 +3126,11 @@ public class Client(
                         // attach is a one-shot call site -- surface the injector's own
                         // error, not connect-kotlin's wrapper. A server refusal that carries
                         // ErrDocumentAlreadyAttached becomes a YorkieException, so apps can
-                        // match it without depending on connect-kotlin.
+                        // match it without depending on connect-kotlin. The injector's error is
+                        // left as is even if it carries that code: it is not the server's refusal.
+                        val failure = e.unwrapInjectorError()
                         return@async Result.failure(
-                            e.unwrapInjectorError().toYorkieAttachFailure(),
+                            if (failure === e) e.toYorkieAttachFailure() else failure,
                         )
                     } finally {
                         // Pre-registration failure (including a cancellation rethrown by

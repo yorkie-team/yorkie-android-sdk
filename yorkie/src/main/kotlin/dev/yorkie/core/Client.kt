@@ -4175,6 +4175,7 @@ public class Client(
                     )
                 }.getOrElse {
                     ensureActive()
+                    requestTokenRefreshIfRefused(it)
                     // removeDocument is a one-shot call site.
                     return@async Result.failure(it.unwrapInjectorError())
                 }
@@ -4190,6 +4191,19 @@ public class Client(
                 removeFromStore(documentKey)
             }
             SUCCESS
+        }
+    }
+
+    /**
+     * Makes the next request ask [Options.fetchAuthToken] for a fresh token if [error] is the
+     * server refusing the current one. The injector's own error is not: no token was refused.
+     */
+    private fun requestTokenRefreshIfRefused(error: Throwable) {
+        if (error is ConnectException &&
+            error.unwrapInjectorError() === error &&
+            errorCodeOf(error) == ErrUnauthenticated.codeString
+        ) {
+            shouldRefreshToken = true
         }
     }
 
@@ -4224,7 +4238,10 @@ public class Client(
             val response = service.createRevision(
                 request,
                 documentKey.attachmentBasedRequestHeader,
-            ).getOrThrow()
+            ).getOrElse {
+                requestTokenRefreshIfRefused(it)
+                throw it
+            }
 
             if (!response.hasRevision()) {
                 throw YorkieException(
@@ -4274,7 +4291,10 @@ public class Client(
             val response = service.listRevisions(
                 request,
                 documentKey.attachmentBasedRequestHeader,
-            ).getOrThrow()
+            ).getOrElse {
+                requestTokenRefreshIfRefused(it)
+                throw it
+            }
 
             logDebug(
                 "LR",
@@ -4311,7 +4331,10 @@ public class Client(
             val response = service.getRevision(
                 request,
                 documentKey.attachmentBasedRequestHeader,
-            ).getOrThrow()
+            ).getOrElse {
+                requestTokenRefreshIfRefused(it)
+                throw it
+            }
 
             if (!response.hasRevision()) {
                 throw YorkieException(
@@ -4354,7 +4377,10 @@ public class Client(
             service.restoreRevision(
                 request,
                 documentKey.attachmentBasedRequestHeader,
-            ).getOrThrow()
+            ).getOrElse {
+                requestTokenRefreshIfRefused(it)
+                throw it
+            }
 
             logDebug(
                 "RR",

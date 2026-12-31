@@ -34,7 +34,14 @@ class RetryableTest {
 
     @Test
     fun `retries the transport failures`() {
-        listOf(Code.CANCELED, Code.UNKNOWN, Code.RESOURCE_EXHAUSTED, Code.UNAVAILABLE).forEach {
+        listOf(
+            Code.CANCELED,
+            Code.UNKNOWN,
+            Code.RESOURCE_EXHAUSTED,
+            Code.UNAVAILABLE,
+            // What connect-kotlin reports for a SocketTimeoutException.
+            Code.DEADLINE_EXCEEDED,
+        ).forEach {
             assertTrue(isRetryableError(ConnectException(it)), "$it")
         }
     }
@@ -80,6 +87,18 @@ class RetryableTest {
         val final = YorkieException(ErrPermissionDenied, "signed out")
         markInjectorError(final)
         assertFalse(isRetryableError(final))
+    }
+
+    @Test
+    fun `classifies the injector's rejection inside connect-kotlin's wrapper`() {
+        // The revision calls return the wrapper itself.
+        fun wrapped(rejection: Throwable) =
+            ConnectException(Code.UNKNOWN, exception = AuthTokenInjectorException(rejection))
+
+        assertFalse(isRetryableError(wrapped(YorkieException(ErrPermissionDenied, "signed out"))))
+        assertTrue(isRetryableError(wrapped(YorkieException(ErrUnauthenticated, "no token"))))
+        assertTrue(isRetryableError(wrapped(IOException("token api unavailable"))))
+        assertTrue(isRetryableError(wrapped(ConnectException(Code.INTERNAL_ERROR))))
     }
 
     @Test

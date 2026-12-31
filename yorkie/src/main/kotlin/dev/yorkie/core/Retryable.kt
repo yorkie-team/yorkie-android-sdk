@@ -71,16 +71,20 @@ private val UnretryableCodes = setOf(
  * - Any other error [Client.Options.fetchAuthToken] threw (a token endpoint returning 5xx or
  *   429, a network blip, a device that just woke up) is retryable whatever its type.
  * - A [ConnectException] is retryable when it is a transport failure ([Code.CANCELED],
- *   [Code.UNKNOWN], [Code.RESOURCE_EXHAUSTED], [Code.UNAVAILABLE]), when the token was refused
+ *   [Code.UNKNOWN], [Code.RESOURCE_EXHAUSTED], [Code.UNAVAILABLE], or [Code.DEADLINE_EXCEEDED]
+ *   for a request that timed out, which JS does not list), when the token was refused
  *   (it is refreshed on the next call), or when the document has too many subscribers. A
  *   request refused on its content or on a project limit, and every other server error, is not.
  * - Any other error comes from outside the SDK and is retryable.
  */
 public fun isRetryableError(error: Throwable): Boolean {
-    if (error is YorkieException) {
-        return error.code == ErrUnauthenticated
+    // Some calls return connect-kotlin's wrapper around what the injector threw.
+    val injectorError = error.unwrapInjectorError().takeIf { it !== error }
+    val failure = injectorError ?: error
+    if (failure is YorkieException) {
+        return failure.code == ErrUnauthenticated
     }
-    if (error.isInjectorError() || error !is ConnectException) {
+    if (injectorError != null || error.isInjectorError() || error !is ConnectException) {
         return true
     }
 
@@ -89,7 +93,13 @@ public fun isRetryableError(error: Throwable): Boolean {
         return false
     }
     return when (error.code) {
-        Code.CANCELED, Code.UNKNOWN, Code.RESOURCE_EXHAUSTED, Code.UNAVAILABLE -> true
+        Code.CANCELED,
+        Code.UNKNOWN,
+        Code.RESOURCE_EXHAUSTED,
+        Code.UNAVAILABLE,
+        Code.DEADLINE_EXCEEDED,
+        -> true
+
         else ->
             yorkieCode == ErrUnauthenticated.codeString ||
                 yorkieCode == ErrTooManySubscribers.codeString

@@ -23,7 +23,6 @@ import dev.yorkie.document.change.CHANGE_EVENTS_CAPABILITY
 import dev.yorkie.document.change.Change
 import dev.yorkie.document.change.ChangeContext
 import dev.yorkie.document.change.ChangeEvent
-import dev.yorkie.document.change.ChangeEventInput
 import dev.yorkie.document.change.ChangeExecutionResult
 import dev.yorkie.document.change.ChangeID
 import dev.yorkie.document.change.ChangePack
@@ -498,13 +497,12 @@ public class Document(
         status == ResourceStatus.Attached && changeEventsSupported
 
     /**
-     * Checks the events of an update before anything is applied -- their limits, and that the
-     * server this document is attached to delivers them -- and serializes their payloads.
+     * Checks, before anything is applied, that the server this document is attached to delivers
+     * the [events] of an update.
      */
-    private fun prepareChangeEvents(inputs: List<ChangeEventInput>): List<ChangeEvent> {
-        val events = inputs.toChangeEvents()
+    private fun ensureChangeEventsDelivered(events: List<ChangeEvent>) {
         if (events.isEmpty()) {
-            return events
+            return
         }
         checkYorkieError(
             status == ResourceStatus.Attached,
@@ -522,7 +520,6 @@ public class Document(
                     "so it would drop change events",
             ),
         )
-        return events
     }
 
     /**
@@ -900,6 +897,9 @@ public class Document(
     ): Deferred<OperationResult> {
         val message = options.message
         val skipHistory = options.skipHistory
+        // Read before returning, so that a payload the app changes afterwards goes out as it was
+        // passed. A refusal is reported through the returned Deferred, like every other one.
+        val eventsAtCall = runCatching { options.events.toChangeEvents() }
         return scope.async {
             checkYorkieError(
                 status != ResourceStatus.Removed,
@@ -909,7 +909,8 @@ public class Document(
             // (D3) -- see ensureMintableAtEntry's doc for why the ENTRY check alone is
             // not enough; the captured generation is re-checked at the append below.
             val mintGenerationAtEntry = ensureMintableAtEntry()
-            val events = prepareChangeEvents(options.events)
+            val events = eventsAtCall.getOrThrow()
+            ensureChangeEventsDelivered(events)
 
             val clone = ensureClone()
             val context = ChangeContext(

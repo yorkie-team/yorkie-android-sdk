@@ -24,6 +24,8 @@ import io.mockk.every
 import io.mockk.mockkStatic
 import io.mockk.spyk
 import io.mockk.unmockkStatic
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -161,6 +163,33 @@ class ChangeEventsTest {
         assertEquals("mention", change.message)
         assertEquals(listOf(mentionEvent), change.events)
         assertEquals("""{"k":"v"}""", document.toJson())
+    }
+
+    @Test
+    fun `reads the events before the call returns`() = runTest {
+        val document = attachedDocument()
+        // Holds the document's dispatcher, so that the update under test cannot start yet.
+        val release = CountDownLatch(1)
+        val blocker = document.updateAsync { root, _ ->
+            release.await(10, TimeUnit.SECONDS)
+            root["blocker"] = 1
+        }
+        val payload = mutableMapOf("userId" to "u1")
+        val events = mutableListOf(ChangeEventInput("comment.mention", payload))
+
+        val update = document.updateAsync(UpdateOptions(events = events)) { root, _ ->
+            root["k"] = "v"
+        }
+        payload["userId"] = "u2"
+        events.clear()
+        release.countDown()
+        blocker.await()
+        update.await()
+
+        assertEquals(
+            listOf(ChangeEvent("comment.mention", """{"userId":"u1"}""")),
+            document.pending().last().events,
+        )
     }
 
     @Test

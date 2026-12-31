@@ -173,6 +173,7 @@ internal class AuthTokenRefresher(
         if (isLoopRequest) {
             return synchronized(lock) { lastToken }
         }
+        markInjectorError(error)
         throw AuthTokenInjectorException(error)
     }
 
